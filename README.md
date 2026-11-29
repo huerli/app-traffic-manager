@@ -48,6 +48,8 @@
 - `--doctor`：输出 Clash API 连通性与环境诊断 JSON
 - `--uninstall`：移除本工具注入的规则与 TUN 路由排除
 
+macOS 安装包使用 ad-hoc 签名，构建流程会验证应用签名。正式签名与公证需要另行配置 Apple Developer ID。
+
 ## 代码结构
 
 - `src-tauri/src/main.rs`：Tauri v2 桌面入口、系统托盘、单实例锁与 CLI / 后台服务入口
