@@ -1,1 +1,15 @@
-{"name":"flow-traffic-manager","private":true,"version":"2.1.5","scripts":{"tauri":"tauri","tauri:dev":"tauri dev","tauri:build":"tauri build"},"devDependencies":{"@tauri-apps/cli":"^2.9.0"}}
+{
+  "name": "flow-traffic-manager",
+  "private": true,
+  "version": "3.0.1",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0"
+  }
+}

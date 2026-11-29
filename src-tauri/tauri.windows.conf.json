@@ -1,0 +1,12 @@
+{
+  "bundle": {
+    "targets": ["msi"],
+    "windows": {
+      "wix": {
+        "template": "windows/msi.wxs",
+        "fragmentPaths": ["windows/close-flow.wxs"],
+        "featureGroupRefs": ["FlowInstallerActions"]
+      }
+    }
+  }
+}

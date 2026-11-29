@@ -1,10 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Flow Traffic Manager",
-  "version": "2.1.5",
+  "version": "3.0.1",
   "identifier": "local.flow.traffic-manager",
   "build": {
-    "frontendDist": "../web",
+    "frontendDist": "../ui",
     "devUrl": "http://127.0.0.1:17891"
   },
   "app": {
@@ -34,9 +34,6 @@
       "icons/flow.png",
       "icons/flow.ico",
       "icons/flow.icns"
-    ],
-    "externalBin": [
-      "binaries/flow-backend"
     ]
   }
 }

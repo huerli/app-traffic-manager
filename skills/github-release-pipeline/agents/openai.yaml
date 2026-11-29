@@ -1,0 +1,4 @@
+interface:
+  display_name: "GitHub Release Pipeline"
+  short_description: "Design GitHub build and release pipelines"
+  default_prompt: "Use $github-release-pipeline to design and validate a release pipeline for this repository."

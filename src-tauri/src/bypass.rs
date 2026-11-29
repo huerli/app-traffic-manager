@@ -1,0 +1,946 @@
+//! RustDesk peer learning, Clash Verge YAML/Script.js management, and Clash API client.
+
+use crate::{
+    policies::{direct_routes, Policies},
+    runtime_paths::{clash_roots, default_data_dir, rustdesk_configs, rustdesk_logs, APP_NAMES},
+};
+use chrono::DateTime;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{Read, Seek, SeekFrom},
+    net::{IpAddr, ToSocketAddrs},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub const BEGIN_MARK: &str = "// BEGIN RUSTDESK_AUTO_BYPASS";
+pub const END_MARK: &str = "// END RUSTDESK_AUTO_BYPASS";
+pub const DEFAULT_RULES: &[&str] = &[
+    "PROCESS-NAME,rustdesk,DIRECT",
+    "PROCESS-NAME,rustdesk.exe,DIRECT",
+    "PROCESS-NAME,RustDesk,DIRECT",
+];
+pub const BUILTIN_TARGETS: &[&str] = &[
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "COMPATIBLE",
+    "GLOBAL",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    pub clash_dir: String,
+    #[serde(default)]
+    pub log_dirs: Vec<String>,
+    #[serde(default = "default_interval")]
+    pub interval_seconds: u64,
+    #[serde(default = "default_ttl_days")]
+    pub peer_ttl_days: u64,
+    #[serde(default = "default_max_peers")]
+    pub max_peers: usize,
+    #[serde(default)]
+    pub controller: Option<String>,
+    #[serde(default = "default_web_port")]
+    pub web_port: u16,
+}
+
+fn default_interval() -> u64 {
+    5
+}
+fn default_ttl_days() -> u64 {
+    7
+}
+fn default_max_peers() -> usize {
+    64
+}
+fn default_web_port() -> u16 {
+    17891
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatcherState {
+    #[serde(default)]
+    pub peers: HashMap<String, f64>,
+    #[serde(default)]
+    pub managed_routes: Vec<String>,
+    #[serde(default)]
+    pub managed_rules: Vec<String>,
+}
+
+pub fn now_unix() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+pub fn atomic_write(path: &Path, data: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("无效文件路径")?;
+    let temp = path.with_file_name(format!("{file_name}.rd-tmp"));
+    fs::write(&temp, data.as_bytes()).map_err(|e| format!("写入临时文件失败：{e}"))?;
+    fs::rename(&temp, path).map_err(|e| format!("原子替换文件失败：{e}"))?;
+    Ok(())
+}
+
+pub fn read_yaml(path: &Path) -> Result<serde_yaml::Mapping, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let val: serde_yaml::Value =
+        serde_yaml::from_str(trimmed).map_err(|e| format!("解析 YAML 失败（{}）：{e}", path.display()))?;
+    match val {
+        serde_yaml::Value::Null => Ok(serde_yaml::Mapping::new()),
+        serde_yaml::Value::Mapping(m) => Ok(m),
+        _ => Err(format!("Expected YAML mapping: {}", path.display())),
+    }
+}
+
+pub fn yaml_str<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a str> {
+    map.get(serde_yaml::Value::String(key.to_string()))
+        .and_then(serde_yaml::Value::as_str)
+}
+
+pub fn yaml_groups(config: &serde_yaml::Mapping) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(seq) = config
+        .get(serde_yaml::Value::String("proxy-groups".into()))
+        .and_then(serde_yaml::Value::as_sequence)
+    else {
+        return out;
+    };
+    for item in seq {
+        if let Some(name) = item
+            .as_mapping()
+            .and_then(|m| yaml_str(m, "name"))
+            .filter(|s| !s.is_empty() && !s.bytes().any(|b| b == b',' || b < 0x20 || b == 0x7f))
+        {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+pub fn proxy_names(config: &serde_yaml::Mapping) -> Vec<String> {
+    let groups: HashSet<String> = yaml_groups(config).into_iter().collect();
+    let builtins: HashSet<&str> = BUILTIN_TARGETS.iter().copied().collect();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let Some(seq) = config
+        .get(serde_yaml::Value::String("proxies".into()))
+        .and_then(serde_yaml::Value::as_sequence)
+    else {
+        return out;
+    };
+    for item in seq {
+        if let Some(name) = item.as_mapping().and_then(|m| yaml_str(m, "name")) {
+            if !name.is_empty()
+                && !groups.contains(name)
+                && !builtins.contains(name)
+                && !name.bytes().any(|b| b == b',' || b < 0x20 || b == 0x7f)
+                && seen.insert(name.to_string())
+            {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+pub fn is_global_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            if v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+            {
+                return false;
+            }
+            // CGNAT 100.64.0.0/10, 0.0.0.0/8, benchmark 198.18.0.0/15, reserved >=240
+            if a == 0 || (a == 100 && (64..=127).contains(&b)) || (a == 198 && (b == 18 || b == 19)) || a >= 240 {
+                return false;
+            }
+            if a == 192 && b == 0 && c == 0 {
+                return false;
+            }
+            true
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unicast_link_local()
+                || v6.is_unique_local()
+            {
+                return false;
+            }
+            let seg = v6.segments();
+            // Documentation 2001:db8::/32
+            if seg[0] == 0x2001 && seg[1] == 0x0db8 {
+                return false;
+            }
+            true
+        }
+    }
+}
+
+pub fn public_ip(value: &str) -> Option<String> {
+    let cleaned = value.trim().trim_start_matches('[').trim_end_matches(']');
+    let ip: IpAddr = cleaned.parse().ok()?;
+    if is_global_ip(ip) {
+        Some(ip.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn parse_events(text: &str, now: f64, ttl: f64) -> HashMap<String, f64> {
+    static EVENT_RE: OnceLock<Regex> = OnceLock::new();
+    static STAMP_RE: OnceLock<Regex> = OnceLock::new();
+    let event_re = EVENT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:Punch (?:tcp|udp) hole to|create_relay requested from|Connection opened from|peer address:|Hole Punched [^=\r\n]{1,128}\s*=)\s+(\[[0-9a-fA-F:]+\]|[0-9.]+):\d+",
+        )
+        .unwrap()
+    });
+    let stamp_re = STAMP_RE.get_or_init(|| {
+        Regex::new(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? ?[+-]\d\d:\d\d)\]").unwrap()
+    });
+
+    let mut result: HashMap<String, f64> = HashMap::new();
+    for line in text.lines() {
+        let (Some(ev), Some(st)) = (event_re.captures(line), stamp_re.captures(line)) else {
+            continue;
+        };
+        let ts_raw = st.get(1).map(|m| m.as_str()).unwrap_or("");
+        let normalized_ts = ts_raw.replace(' ', "T");
+        let parsed = DateTime::parse_from_rfc3339(&normalized_ts)
+            .or_else(|_| DateTime::parse_from_str(ts_raw, "%Y-%m-%d %H:%M:%S%.f %:z"))
+            .or_else(|_| DateTime::parse_from_str(ts_raw, "%Y-%m-%d %H:%M:%S%.f%:z"));
+        let Ok(dt) = parsed else {
+            continue;
+        };
+        let seen = dt.timestamp() as f64 + (dt.timestamp_subsec_nanos() as f64 / 1e9);
+        if let Some(ip) = ev.get(1).and_then(|m| public_ip(m.as_str())) {
+            if seen >= now - ttl && seen <= now + 300.0 {
+                let capped = seen.min(now);
+                result
+                    .entry(ip)
+                    .and_modify(|e| *e = e.max(capped))
+                    .or_insert(capped);
+            }
+        }
+    }
+    result
+}
+
+pub fn detect_clash() -> Result<PathBuf, String> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for root in clash_roots() {
+        for name in APP_NAMES {
+            let p = root.join(name);
+            if p.join("profiles/Script.js").is_file() && p.join("clash-verge.yaml").is_file() {
+                let canon = fs::canonicalize(&p).unwrap_or(p);
+                if seen.insert(canon.clone()) {
+                    found.push(canon);
+                }
+            }
+        }
+    }
+    if found.len() != 1 {
+        return Err(format!(
+            "无法唯一确定 Clash Verge 配置目录（找到 {} 个候选），请手动指定 clash_dir。",
+            found.len()
+        ));
+    }
+    Ok(found.remove(0))
+}
+
+pub fn resolve_rustdesk_servers() -> Vec<String> {
+    static SERVER_RE: OnceLock<Regex> = OnceLock::new();
+    let re = SERVER_RE.get_or_init(|| {
+        Regex::new(r#"(?m)^\s*(?:rendezvous_server|custom-rendezvous-server|relay-server)\s*=\s*['"]([^'"]+)['"]"#)
+            .unwrap()
+    });
+    let mut result = HashSet::new();
+    for path in rustdesk_configs() {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        for cap in re.captures_iter(text) {
+            let value = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+            let Ok(parsed) = url::Url::parse(&format!("http://{value}")) else {
+                continue;
+            };
+            let Some(host) = parsed.host_str() else {
+                continue;
+            };
+            if let Ok(addrs) = (host, 0u16).to_socket_addrs() {
+                for sa in addrs {
+                    if is_global_ip(sa.ip()) {
+                        result.insert(sa.ip().to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut list: Vec<String> = result.into_iter().collect();
+    list.sort();
+    list
+}
+
+#[cfg(unix)]
+fn unix_socket_http(
+    socket_path: &Path,
+    method: &str,
+    endpoint: &str,
+    body: Option<&str>,
+    secret: &str,
+) -> Result<Option<Value>, String> {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(socket_path).map_err(|e| e.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let payload = body.unwrap_or("");
+    let mut req = format!(
+        "{method} {endpoint} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        payload.len()
+    );
+    if !secret.is_empty() {
+        req.push_str(&format!("Authorization: Bearer {secret}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    if !payload.is_empty() {
+        stream.write_all(payload.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
+    let split = resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("Clash Unix socket 返回无效 HTTP 响应")?;
+    let head = String::from_utf8_lossy(&resp[..split]);
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .ok_or("Clash Unix socket 无法解析状态码")?;
+    if !(200..300).contains(&status) {
+        return Err(format!("Clash API returned HTTP {status}"));
+    }
+    let body_bytes = &resp[split + 4..];
+    if body_bytes.is_empty() {
+        return Ok(None);
+    }
+    let parsed: Value = serde_json::from_slice(body_bytes).map_err(|e| e.to_string())?;
+    Ok(Some(parsed))
+}
+
+pub fn clash_api(
+    config: &serde_yaml::Mapping,
+    clash: &Path,
+    method: &str,
+    endpoint: &str,
+    body: Option<&Value>,
+    override_ctrl: Option<&str>,
+) -> Result<Option<Value>, String> {
+    let mut secret = yaml_str(config, "secret").unwrap_or("").to_string();
+
+    #[cfg(unix)]
+    if override_ctrl.is_none() {
+        let unix_cfg = yaml_str(config, "external-controller-unix");
+        for sock in crate::runtime_paths::socket_candidates(unix_cfg, clash) {
+            if !sock.exists() {
+                continue;
+            }
+            if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
+                let body_str = body.map(|v| serde_json::to_string(v).unwrap_or_default());
+                return unix_socket_http(&sock, method, endpoint, body_str.as_deref(), &secret);
+            }
+        }
+    }
+
+    let mut address = override_ctrl
+        .map(str::to_string)
+        .or_else(|| yaml_str(config, "external-controller").map(str::to_string));
+    if address.as_deref().unwrap_or("").is_empty() && clash.join("config.yaml").is_file() {
+        if let Ok(base) = read_yaml(&clash.join("config.yaml")) {
+            address = yaml_str(&base, "external-controller").map(str::to_string);
+            if secret.is_empty() {
+                secret = yaml_str(&base, "secret").unwrap_or("").to_string();
+            }
+        }
+    }
+    let addr = address
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("No local Clash API. Enable a loopback external-controller or set controller in settings.json.")?;
+    let full = if addr.contains("://") {
+        addr
+    } else {
+        format!("http://{addr}")
+    };
+    let parsed = url::Url::parse(&full).map_err(|e| format!("Controller 地址无效：{e}"))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("Controller must use http or https".into());
+    }
+    let host = parsed.host_str().unwrap_or("");
+    if !matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+        return Err("Controller must listen on loopback; use 127.0.0.1:PORT".into());
+    }
+    let target_url = format!("{}{}", parsed.origin().ascii_serialization(), endpoint);
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let req_method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+    let mut req = client
+        .request(req_method, &target_url)
+        .header("Content-Type", "application/json");
+    if !secret.is_empty() {
+        req = req.header("Authorization", format!("Bearer {secret}"));
+    }
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let resp = req.send().map_err(|e| format!("无法连接 Clash API：{e}"))?;
+    let status = resp.status();
+    let bytes = resp.bytes().map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("Clash API returned HTTP {}", status.as_u16()));
+    }
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let val: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(Some(val))
+}
+
+pub fn script_wrapper(routes: &[String], rules: &[String]) -> String {
+    let routes_json = serde_json::to_string(routes).unwrap_or_else(|_| "[]".into());
+    let rules_json = serde_json::to_string(rules).unwrap_or_else(|_| "[]".into());
+    format!(
+        "\n{BEGIN_MARK}\n\
+const __rustdeskOriginalMain = main;\n\
+main = function(config, profileName) {{\n\
+  config = __rustdeskOriginalMain(config, profileName) || config;\n\
+  config.tun = config.tun || {{}};\n\
+  config.tun[\"route-exclude-address\"] = [...new Set([\n\
+    ...(config.tun[\"route-exclude-address\"] || []), ...{routes_json}\n\
+  ])];\n\
+  // Rules are global but profiles have different groups/nodes. Drop rules whose\n\
+  // target is absent here instead of failing validation for the whole profile.\n\
+  const targets = new Set([\"DIRECT\", \"REJECT\", \"REJECT-DROP\", \"PASS\", \"COMPATIBLE\", \"GLOBAL\",\n\
+    ...(config.proxies || []).map(p => p && p.name).filter(Boolean),\n\
+    ...(config[\"proxy-groups\"] || []).map(g => g && g.name).filter(Boolean)]);\n\
+  const injected = {rules_json}.filter(rule => targets.has(rule.slice(rule.lastIndexOf(\",\") + 1)));\n\
+  config.rules = [...injected, ...(config.rules || []).filter(r => !{rules_json}.includes(r))];\n\
+  return config;\n\
+}};\n\
+{END_MARK}\n"
+    )
+}
+
+fn strip_managed_block(script: &str) -> String {
+    static BLOCK_RE: OnceLock<Regex> = OnceLock::new();
+    let re = BLOCK_RE.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?s)\n?{}.*?{}\n?",
+            regex::escape(BEGIN_MARK),
+            regex::escape(END_MARK)
+        ))
+        .unwrap()
+    });
+    let replaced = re.replace_all(script, "\n");
+    format!("{}\n", replaced.trim_end())
+}
+
+fn collect_current_logs(root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_current_logs(&p, out);
+        } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            if lower.contains("current") && lower.ends_with(".log") {
+                out.push(p);
+            }
+        }
+    }
+}
+
+pub fn initialize_data_dir(data: &Path, clash_override: Option<&Path>) -> Result<(), String> {
+    fs::create_dir_all(data).map_err(|e| format!("创建数据目录失败：{e}"))?;
+    let settings_path = data.join("settings.json");
+    if settings_path.exists() {
+        return Ok(());
+    }
+    let clash = match clash_override {
+        Some(p) => p.to_path_buf(),
+        None => detect_clash()?,
+    };
+    if !clash.join("profiles/Script.js").is_file() || !clash.join("clash-verge.yaml").is_file() {
+        return Err("请选择包含 clash-verge.yaml 和 profiles/Script.js 的 Clash Verge 配置目录。".into());
+    }
+    let settings = Settings {
+        clash_dir: clash.to_string_lossy().into_owned(),
+        log_dirs: rustdesk_logs()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        interval_seconds: 5,
+        peer_ttl_days: 7,
+        max_peers: 64,
+        controller: None,
+        web_port: 17891,
+    };
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    atomic_write(&settings_path, &text)
+}
+
+pub fn load_web_port(data: &Path) -> Result<u16, String> {
+    let path = data.join("settings.json");
+    if !path.exists() {
+        return Ok(17891);
+    }
+    let settings: Settings = serde_json::from_str(
+        &fs::read_to_string(&path).map_err(|e| format!("读取 settings.json 失败：{e}"))?,
+    )
+    .map_err(|e| format!("解析 settings.json 失败：{e}"))?;
+    if settings.web_port < 1024 {
+        return Err("web_port 必须在 1024 到 65535 之间。".into());
+    }
+    Ok(settings.web_port)
+}
+
+pub struct Watcher {
+    pub data: PathBuf,
+    pub settings: Settings,
+    pub clash: PathBuf,
+    pub state_path: PathBuf,
+    pub state: WatcherState,
+    pub policies_path: PathBuf,
+    pub policies: Policies,
+    pub last_error: Option<String>,
+    offsets: HashMap<PathBuf, u64>,
+    pub server_cache: Vec<String>,
+    server_at: f64,
+}
+
+impl Watcher {
+    pub fn open(data: &Path) -> Result<Self, String> {
+        let settings_text = fs::read_to_string(data.join("settings.json"))
+            .map_err(|e| format!("读取 settings.json 失败：{e}"))?;
+        let settings: Settings =
+            serde_json::from_str(&settings_text).map_err(|e| format!("解析 settings.json 失败：{e}"))?;
+        let clash = PathBuf::from(&settings.clash_dir);
+        let state_path = data.join("state.json");
+        let state = if state_path.exists() {
+            fs::read_to_string(&state_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            WatcherState::default()
+        };
+        let policies_path = data.join("policies.json");
+        let policies = if policies_path.exists() {
+            fs::read_to_string(&policies_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            Policies::default()
+        };
+        Ok(Self {
+            data: data.to_path_buf(),
+            settings,
+            clash,
+            state_path,
+            state,
+            policies_path,
+            policies,
+            last_error: None,
+            offsets: HashMap::new(),
+            server_cache: Vec::new(),
+            server_at: 0.0,
+        })
+    }
+
+    pub fn save_state(&self) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(&self.state).map_err(|e| e.to_string())?;
+        atomic_write(&self.state_path, &text)
+    }
+
+    pub fn save_policies(&self) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(&self.policies).map_err(|e| e.to_string())?;
+        atomic_write(&self.policies_path, &text)
+    }
+
+    pub fn scan(&mut self) -> Vec<String> {
+        let now = now_unix();
+        let ttl = (self.settings.peer_ttl_days.max(1) as f64) * 86400.0;
+        let mut log_paths = Vec::new();
+        for root in &self.settings.log_dirs {
+            collect_current_logs(Path::new(root), &mut log_paths);
+        }
+        log_paths.sort();
+        log_paths.dedup();
+
+        for path in log_paths {
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            let len = meta.len();
+            let mut offset = self
+                .offsets
+                .get(&path)
+                .copied()
+                .unwrap_or_else(|| len.saturating_sub(524_288));
+            if len < offset {
+                offset = 0;
+            }
+            let Ok(mut file) = fs::File::open(&path) else {
+                continue;
+            };
+            if file.seek(SeekFrom::Start(offset)).is_err() {
+                continue;
+            }
+            let mut buf = vec![0u8; 524_288];
+            let Ok(n) = file.read(&mut buf) else {
+                continue;
+            };
+            buf.truncate(n);
+            let end = buf.iter().rposition(|&b| b == b'\n').map(|i| i + 1).unwrap_or(0);
+            self.offsets.insert(path, offset + end as u64);
+            let chunk_text = String::from_utf8_lossy(&buf[..end]);
+            for (ip, seen) in parse_events(&chunk_text, now, ttl) {
+                self.state
+                    .peers
+                    .entry(ip)
+                    .and_modify(|e| *e = e.max(seen))
+                    .or_insert(seen);
+            }
+        }
+
+        let mut kept: Vec<(String, f64)> = self
+            .state
+            .peers
+            .iter()
+            .filter(|(ip, &seen)| now - seen <= ttl && public_ip(ip).is_some())
+            .map(|(ip, &seen)| (ip.clone(), seen))
+            .collect();
+        kept.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        kept.truncate(self.settings.max_peers.max(1));
+        self.state.peers = kept.into_iter().collect();
+
+        if now - self.server_at > 300.0 {
+            self.server_cache = resolve_rustdesk_servers();
+            self.server_at = now;
+        }
+
+        let mut ips = HashSet::new();
+        if self.policies.rustdesk_bypass {
+            for ip in self.state.peers.keys() {
+                ips.insert(ip.clone());
+            }
+            for ip in &self.server_cache {
+                ips.insert(ip.clone());
+            }
+        }
+        let mut routes: Vec<String> = ips
+            .into_iter()
+            .map(|ip| {
+                if ip.contains(':') {
+                    format!("{ip}/128")
+                } else {
+                    format!("{ip}/32")
+                }
+            })
+            .collect();
+        routes.sort();
+        routes
+    }
+
+    pub fn apply(&mut self, routes: &[String], uninstall: bool) -> Result<(), String> {
+        let script_path = self.clash.join("profiles/Script.js");
+        let config_path = self.clash.join("clash-verge.yaml");
+        let raw_script = fs::read_to_string(&script_path)
+            .map_err(|e| format!("读取 Script.js 失败：{e}"))?;
+        let old_script = raw_script.strip_prefix('\u{feff}').unwrap_or(&raw_script);
+        let base_script = strip_managed_block(old_script);
+
+        let mut desired_rules = Vec::new();
+        let mut seen_rule = HashSet::new();
+        for rule in &self.policies.domains {
+            let line = format!("{},{},{}", rule.rule_type, rule.value, rule.target);
+            if seen_rule.insert(line.clone()) {
+                desired_rules.push(line);
+            }
+        }
+        for app in &self.policies.apps {
+            let line = format!("{},{},{}", app.rule_type, app.value, app.target);
+            if seen_rule.insert(line.clone()) {
+                desired_rules.push(line);
+            }
+        }
+        for &r in DEFAULT_RULES {
+            if seen_rule.insert(r.to_string()) {
+                desired_rules.push(r.to_string());
+            }
+        }
+
+        let desired_routes: Vec<String> = if uninstall {
+            Vec::new()
+        } else {
+            let mut out = Vec::new();
+            let mut seen = HashSet::new();
+            for r in routes.iter().chain(direct_routes(&self.policies).iter()) {
+                if seen.insert(r.clone()) {
+                    out.push(r.clone());
+                }
+            }
+            out
+        };
+
+        let new_script = if uninstall {
+            base_script.clone()
+        } else {
+            format!("{base_script}{}", script_wrapper(&desired_routes, &desired_rules))
+        };
+
+        let mut config = read_yaml(&config_path)?;
+        let mut valid_targets: HashSet<String> = BUILTIN_TARGETS.iter().map(|s| (*s).to_string()).collect();
+        for g in yaml_groups(&config) {
+            valid_targets.insert(g);
+        }
+        for p in proxy_names(&config) {
+            valid_targets.insert(p);
+        }
+        let active_rules: Vec<String> = desired_rules
+            .iter()
+            .filter(|r| {
+                r.rsplit(',')
+                    .next()
+                    .map(|t| valid_targets.contains(t))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+
+        let previous_routes: HashSet<&str> = self
+            .state
+            .managed_routes
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let original_routes: Vec<String> = config
+            .get(serde_yaml::Value::String("tun".into()))
+            .and_then(serde_yaml::Value::as_mapping)
+            .and_then(|t| t.get(serde_yaml::Value::String("route-exclude-address".into())))
+            .and_then(serde_yaml::Value::as_sequence)
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let baseline_routes: Vec<String> = original_routes
+            .iter()
+            .filter(|r| !previous_routes.contains(r.as_str()))
+            .cloned()
+            .collect();
+        let mut new_routes = baseline_routes.clone();
+        for r in &desired_routes {
+            if !new_routes.contains(r) {
+                new_routes.push(r.clone());
+            }
+        }
+
+        let owned_rules: HashSet<&str> = self.state.managed_rules.iter().map(String::as_str).collect();
+        let original_rules: Vec<String> = config
+            .get(serde_yaml::Value::String("rules".into()))
+            .and_then(serde_yaml::Value::as_sequence)
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let baseline_rules: Vec<String> = original_rules
+            .iter()
+            .filter(|r| !owned_rules.contains(r.as_str()))
+            .cloned()
+            .collect();
+        let new_rules = if uninstall {
+            baseline_rules.clone()
+        } else {
+            let mut merged = Vec::new();
+            let mut seen = HashSet::new();
+            for r in active_rules.iter().chain(baseline_rules.iter()) {
+                if seen.insert(r.clone()) {
+                    merged.push(r.clone());
+                }
+            }
+            merged
+        };
+
+        let changed = new_routes != original_routes || new_rules != original_rules;
+        if !changed && new_script == old_script {
+            self.save_state()?;
+            return Ok(());
+        }
+
+        if !self.data.join("Script.js.original").exists() {
+            atomic_write(&self.data.join("Script.js.original"), old_script)?;
+        }
+
+        let tun_key = serde_yaml::Value::String("tun".into());
+        let tun_entry = config
+            .entry(tun_key)
+            .or_insert_with(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+        if let Some(tun_map) = tun_entry.as_mapping_mut() {
+            tun_map.insert(
+                serde_yaml::Value::String("route-exclude-address".into()),
+                serde_yaml::Value::Sequence(
+                    new_routes
+                        .iter()
+                        .map(|s| serde_yaml::Value::String(s.clone()))
+                        .collect(),
+                ),
+            );
+        }
+        config.insert(
+            serde_yaml::Value::String("rules".into()),
+            serde_yaml::Value::Sequence(
+                new_rules
+                    .iter()
+                    .map(|s| serde_yaml::Value::String(s.clone()))
+                    .collect(),
+            ),
+        );
+        let payload = serde_yaml::to_string(&config).map_err(|e| e.to_string())?;
+
+        // Verify Clash API accessibility before mutating files.
+        clash_api(
+            &config,
+            &self.clash,
+            "GET",
+            "/version",
+            None,
+            self.settings.controller.as_deref(),
+        )?;
+
+        let old_state = self.state.clone();
+        let baseline_route_set: HashSet<&str> = baseline_routes.iter().map(String::as_str).collect();
+        let baseline_rule_set: HashSet<&str> = baseline_rules.iter().map(String::as_str).collect();
+        self.state.managed_routes = desired_routes
+            .iter()
+            .filter(|r| !baseline_route_set.contains(r.as_str()))
+            .cloned()
+            .collect();
+        self.state.managed_rules = if uninstall {
+            Vec::new()
+        } else {
+            active_rules
+                .iter()
+                .filter(|r| !baseline_rule_set.contains(r.as_str()))
+                .cloned()
+                .collect()
+        };
+        self.save_state()?;
+        atomic_write(&script_path, &new_script)?;
+
+        if changed {
+            if let Err(err) = clash_api(
+                &config,
+                &self.clash,
+                "PUT",
+                "/configs?force=true",
+                Some(&json!({ "payload": payload })),
+                self.settings.controller.as_deref(),
+            )
+            .and_then(|_| atomic_write(&config_path, &payload))
+            {
+                let _ = atomic_write(&script_path, old_script);
+                self.state = old_state;
+                let _ = self.save_state();
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn doctor_report(data: &Path) -> Result<Value, String> {
+    let settings: Settings = serde_json::from_str(
+        &fs::read_to_string(data.join("settings.json"))
+            .map_err(|e| format!("读取 settings.json 失败：{e}"))?,
+    )
+    .map_err(|e| format!("解析 settings.json 失败：{e}"))?;
+    let clash = PathBuf::from(&settings.clash_dir);
+    let url = format!("http://127.0.0.1:{}/", settings.web_port);
+    let readable_logs: Vec<String> = settings
+        .log_dirs
+        .iter()
+        .filter(|p| fs::read_dir(p).is_ok())
+        .cloned()
+        .collect();
+    let mut report = json!({
+        "version": crate::runtime_paths::VERSION,
+        "platform": crate::runtime_paths::platform_name(),
+        "dashboard": url,
+        "data_dir": data,
+        "clash_dir": settings.clash_dir,
+        "readable_log_dirs": readable_logs,
+        "api_connected": false,
+    });
+    match read_yaml(&clash.join("clash-verge.yaml")).and_then(|cfg| {
+        let live = clash_api(&cfg, &clash, "GET", "/version", None, settings.controller.as_deref())?;
+        Ok((cfg, live))
+    }) {
+        Ok((cfg, live)) => {
+            report["api_connected"] = json!(true);
+            report["core_version"] = live
+                .as_ref()
+                .and_then(|v| v.get("version"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            report["mode"] = json!(yaml_str(&cfg, "mode").unwrap_or("rule"));
+            report["process_mode"] = json!(yaml_str(&cfg, "find-process-mode").unwrap_or("strict"));
+        }
+        Err(e) => {
+            report["error"] = json!(e);
+        }
+    }
+    Ok(report)
+}
+
+pub fn default_data() -> PathBuf {
+    default_data_dir()
+}

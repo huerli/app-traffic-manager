@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <Fragment>
+    <FeatureGroup Id="FlowInstallerActions" />
+    <!-- Stop the user-level processes before validation and removal of an older MSI. -->
+    <CustomAction Id="SetStopFlowCommand" Property="WixQuietExecCmdLine"
+                  Value="&quot;[SystemFolder]taskkill.exe&quot; /F /IM flow-traffic-manager.exe" />
+    <CustomAction Id="StopFlowBeforeValidation" BinaryKey="WixCA"
+                  DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="SetStopLegacyFlowCommand" Property="WixQuietExecCmdLine"
+                  Value="&quot;[SystemFolder]taskkill.exe&quot; /F /IM flow-backend.exe" />
+    <CustomAction Id="StopLegacyFlowBeforeValidation" BinaryKey="WixCA"
+                  DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="SetStopFlowCommand" Before="StopFlowBeforeValidation">VersionNT &gt; 400</Custom>
+      <Custom Action="StopFlowBeforeValidation" Before="SetStopLegacyFlowCommand">VersionNT &gt; 400</Custom>
+      <Custom Action="SetStopLegacyFlowCommand" Before="StopLegacyFlowBeforeValidation">VersionNT &gt; 400</Custom>
+      <Custom Action="StopLegacyFlowBeforeValidation" Before="InstallValidate">VersionNT &gt; 400</Custom>
+      <Custom Action="WixCloseApplications" Before="RemoveFiles">VersionNT &gt; 400</Custom>
+    </InstallExecuteSequence>
+    <util:CloseApplication Id="CloseFlow"
+                           Target="flow-traffic-manager.exe"
+                           CloseMessage="yes"
+                           ElevatedCloseMessage="yes"
+                           Timeout="5"
+                           RebootPrompt="no"
+                           TerminateProcess="0" />
+    <util:CloseApplication Id="CloseLegacyFlowBackend"
+                           Target="flow-backend.exe"
+                           ElevatedCloseMessage="yes"
+                           Timeout="1"
+                           RebootPrompt="no"
+                           TerminateProcess="0" />
+  </Fragment>
+</Wix>
