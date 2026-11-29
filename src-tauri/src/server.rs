@@ -193,6 +193,8 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
         process: String,
         path: String,
         connections: u64,
+        direct_connections: u64,
+        proxy_connections: u64,
         upload: u64,
         download: u64,
         chains: Vec<String>,
@@ -215,6 +217,11 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
         entry.upload += item["upload"].as_u64().unwrap_or(0);
         entry.download += item["download"].as_u64().unwrap_or(0);
         if let Some(chains) = item["chains"].as_array() {
+            match chains.first().and_then(Value::as_str) {
+                Some("DIRECT" | "COMPATIBLE") => entry.direct_connections += 1,
+                Some(_) => entry.proxy_connections += 1,
+                None => {}
+            }
             for ch in chains {
                 if let Some(s) = ch.as_str() {
                     if !entry.chains.iter().any(|x| x == s) {
@@ -241,6 +248,8 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
                 "process": r.process,
                 "path": r.path,
                 "connections": r.connections,
+                "direct_connections": r.direct_connections,
+                "proxy_connections": r.proxy_connections,
                 "upload": r.upload,
                 "download": r.download,
                 "chains": r.chains,
