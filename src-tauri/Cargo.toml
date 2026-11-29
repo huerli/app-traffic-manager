@@ -1,6 +1,6 @@
 [package]
 name = "flow-traffic-manager"
-version = "3.0.1"
+version = "3.0.3"
 description = "Cross-platform application traffic manager (pure Rust + Tauri v2)"
 authors = ["huerli"]
 edition = "2021"
@@ -15,6 +15,7 @@ serde_json = "1"
 serde_yaml = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 toolbox-updater = { path = "../../shared/toolbox-updater" }
+toolbox-network = { path = "../../shared/toolbox-network" }
 tiny_http = "0.12"
 regex = "1"
 chrono = "0.4"

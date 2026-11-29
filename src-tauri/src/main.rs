@@ -3,6 +3,7 @@
 mod background_service;
 mod bypass;
 mod icons;
+mod network;
 mod policies;
 mod runtime_paths;
 mod server;
@@ -250,6 +251,7 @@ fn parse_cli_args() -> (Option<String>, PathBuf, Option<PathBuf>, u32) {
             "--once" => mode = Some("once".into()),
             "--uninstall" => mode = Some("uninstall".into()),
             "--doctor" => mode = Some("doctor".into()),
+            "--network-check" => mode = Some("network-check".into()),
             "--init" => mode = Some("init".into()),
             "--data-dir" if i + 1 < args.len() => {
                 i += 1;
@@ -289,6 +291,11 @@ fn main() {
                 if rep["api_connected"].as_bool() != Some(true) {
                     std::process::exit(1);
                 }
+            }),
+            "network-check" => network::report(&data).and_then(|report| {
+                serde_json::to_string_pretty(&report)
+                    .map(|report| println!("{report}"))
+                    .map_err(|error| error.to_string())
             }),
             _ => Ok(()),
         };

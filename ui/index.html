@@ -36,15 +36,43 @@
 #updateNotes li+li{margin-top:.35em}
 #updateNotes code{padding:.08em .25em;border-radius:3px;background:#e8edf2}
 #updateNotes blockquote{padding-inline-start:.8em;border-inline-start:2px solid #cbd5df}
+.network-overview{border-top:3px solid var(--green)}
+.network-head{gap:12px;flex-wrap:wrap}
+.network-actions{display:flex;flex-wrap:wrap;gap:8px}
+.network-status{margin:0;padding:0 24px 14px;color:#526374;font-size:13px}
+.network-lanes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--line)}
+.network-lane{min-width:0;padding:17px 24px 20px}
+.network-lane+.network-lane{border-inline-start:1px solid var(--line)}
+.network-lane h3{margin:0 0 10px;color:var(--green);font:700 15px Consolas,monospace}
+.network-exit{padding:12px 0;border-top:1px solid var(--line)}
+.network-exit:first-of-type{border-top:0;padding-top:0}
+.network-exit:last-child{padding-bottom:0}
+.network-exit-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.network-exit-heading strong{font-size:15px;overflow-wrap:anywhere}
+.network-role{font-size:12px;color:#526374}
+.network-role.primary-exit{font-weight:700;color:#096d63}
+.network-exit dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 12px;margin:0;font-size:13px;align-items:baseline}
+.network-exit dt{color:#526374}
+.network-exit dd{margin:0;min-width:0}
+.network-value{font-family:Consolas,"Cascadia Mono",monospace;overflow-wrap:anywhere}
+.network-ip-list{display:flex;flex-wrap:wrap;gap:4px 8px}
+.network-ip-list code{max-width:100%;overflow-wrap:anywhere;font:inherit}
+.network-table th,.network-table td{font-size:13px}
+.network-quiet{margin:0;color:#526374;font-size:13px}
+.network-preset-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:0 24px 14px}
+.network-preset-tools select{min-width:9em}
+.route-editor-fields{display:grid;gap:12px}
+.route-editor-fields textarea{width:100%;resize:vertical;font:13px/1.6 Consolas,monospace}
+@media(max-width:900px){.network-lanes{grid-template-columns:1fr}.network-lane+.network-lane{border-inline-start:0;border-top:1px solid var(--line)}}
 </style>
 </head>
 <body>
 <svg style="display:none" xmlns="http://www.w3.org/2000/svg"><symbol id="ic-flow" viewBox="0 0 24 24"><path d="M4 8h9a4 4 0 0 1 0 8H5m3-4-4 4 4 4M16 4l4 4-4 4M20 8h-7"/></symbol><symbol id="ic-apps" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol><symbol id="ic-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="ic-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="ic-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol><symbol id="ic-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></symbol><symbol id="ic-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol><symbol id="ic-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol><symbol id="ic-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .5c0 2-2.5 2-2.5 4M12 17h.01"/></symbol><symbol id="ic-edit" viewBox="0 0 24 24"><path d="m15 4 5 5M4 20l5-1 12-12a2 2 0 0 0-5-5L4 14v6Z"/></symbol><symbol id="ic-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol><symbol id="ic-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol></svg>
 <div class="shell">
-<aside class="sidebar"><div class="brand"><div class="mark"><svg><use href="#ic-flow"/></svg></div><div>Flow<small>TRAFFIC MANAGER</small></div></div><nav><div class="nav-label">工作空间</div><a class="nav active" href="#applications"><svg><use href="#ic-apps"/></svg>应用分流</a><a class="nav" href="#rustdesk"><svg><use href="#ic-shield"/></svg>TUN 直连地址</a><a class="nav" href="#settings"><svg><use href="#ic-globe"/></svg>设置</a></nav></aside>
+<aside class="sidebar"><div class="brand"><div class="mark"><svg><use href="#ic-flow"/></svg></div><div>Flow<small>TRAFFIC MANAGER</small></div></div><nav><div class="nav-label">工作空间</div><a class="nav active" href="#applications"><svg><use href="#ic-apps"/></svg>应用分流</a><a class="nav" href="#rustdesk"><svg><use href="#ic-shield"/></svg>TUN 直连地址</a><a class="nav" href="#network"><svg><use href="#ic-globe"/></svg>网络出口</a><a class="nav" href="#settings"><svg><use href="#ic-globe"/></svg>设置</a></nav></aside>
 <main class="main">
 <div class="topline"><div class="crumb">工作空间 <span>/</span> <strong id="pageCrumb">应用分流</strong></div><div class="top-actions"><button class="iconbtn" id="updateBtn" type="button" aria-label="检查更新">检查更新</button><button class="iconbtn" id="helpBtn" aria-label="使用帮助"><svg><use href="#ic-help"/></svg></button></div></div>
-<label class="mobile-pages"><select id="pageSelect" aria-label="切换页面"><option value="applications">应用分流</option><option value="rustdesk">TUN 直连地址</option><option value="settings">设置</option></select></label>
+<label class="mobile-pages"><select id="pageSelect" aria-label="切换页面"><option value="applications">应用分流</option><option value="rustdesk">TUN 直连地址</option><option value="network">网络出口</option><option value="settings">设置</option></select></label>
 <div class="heading"><div><h1 id="pageTitle">应用分流</h1><p class="subtitle" id="pageSubtitle">查看当前连接，为应用单独指定代理或直连。</p></div><button class="primary" id="addBtn"><svg><use href="#ic-plus"/></svg>添加应用</button></div>
 <div class="notice" id="notice" role="status"></div>
 <div data-page="applications">
@@ -56,6 +84,65 @@
 <div data-page="rustdesk" hidden>
 <section class="panel rd-panel" id="rustdesk"><div class="rd-top"><div class="rd-head"><div class="app-icon rd"><svg><use href="#ic-monitor"/></svg></div><div><h2>RustDesk 完全绕过 TUN</h2><p>自动检测远端公网 IP，让打洞连接直接经过物理网卡。</p></div></div><label class="switch" title="RustDesk 自动绕过 TUN"><input id="rdToggle" type="checkbox" aria-label="RustDesk 自动绕过 TUN"><span class="slider"></span></label></div><div class="rd-tags" id="rdTags"><span class="muted">正在读取学习到的地址…</span></div><p class="rd-note" id="rdNote">应用和域名的“直连”仍经过 TUN。RustDesk 地址与直连 IP/CIDR 规则使用地址排除绕过 TUN，直接经过物理网卡。</p></section>
 </div>
+<div data-page="network" hidden>
+  <section class="panel network-overview" aria-labelledby="networkOverviewTitle">
+    <div class="panel-title network-head">
+      <div><h2 id="networkOverviewTitle">默认出口</h2><p>有效跃点越小，默认出口优先级越高。</p></div>
+      <div class="network-actions">
+        <button class="secondary" id="copyNetworkPlan" type="button" disabled>复制出口配置</button>
+        <button class="primary" id="networkRefresh" type="button">重新检查</button>
+      </div>
+    </div>
+    <p class="network-status" id="networkStatus" role="status">正在读取本机网络…</p>
+    <div class="network-lanes" id="networkPlans" hidden></div>
+  </section>
+  <section class="panel network-table" aria-labelledby="routePresetTitle">
+    <div class="panel-title">
+      <div><h2 id="routePresetTitle">路局路由预设</h2><p id="routePresetSummary">选择路局查看网段及配置命令。</p></div>
+    </div>
+    <div class="network-preset-tools">
+      <select class="policy-select" id="routePresetSelect" aria-label="路局" disabled></select>
+      <button class="secondary" id="editRoutePreset" type="button" disabled>编辑预设</button>
+      <button class="secondary" id="copyWindowsRoutes" type="button" disabled>复制 Windows 命令</button>
+      <button class="secondary" id="copyLinuxRoutes" type="button" disabled>复制 Linux 命令</button>
+      <button class="primary" id="applyRoutePreset" type="button" hidden disabled>一键设置</button>
+      <label id="vpdnOption" hidden><input id="vpdnOnly" type="checkbox"> VPDN 仅走专网路由</label>
+    </div>
+    <p class="network-status" id="routeGatewayStatus" hidden></p>
+    <p class="network-status" id="routePresetStatus" role="status" hidden></p>
+    <div class="table-scroll">
+      <table><thead><tr><th>目标网段</th><th>网关</th><th>跃点</th><th>本机状态</th></tr></thead><tbody id="routePresetRows"></tbody></table>
+    </div>
+  </section>
+  <section class="panel network-table">
+    <div class="panel-title"><div><h2>默认路由</h2><p>永久路由与本次实际生效的路由分别显示。</p></div></div>
+    <div class="table-scroll">
+      <table><thead><tr><th>来源</th><th>地址族</th><th>网卡</th><th>网关</th><th>路由跃点</th><th>网卡跃点</th><th>有效跃点</th></tr></thead><tbody id="networkRoutes"></tbody></table>
+    </div>
+  </section>
+  <section class="panel network-table">
+    <div class="panel-title"><div><h2>本机 IP</h2></div></div>
+    <div class="table-scroll">
+      <table><thead><tr><th>网卡</th><th>地址族</th><th>状态</th><th>IP 地址</th></tr></thead><tbody id="networkAddresses"></tbody></table>
+    </div>
+  </section>
+</div>
+<dialog id="routePresetEditor" aria-labelledby="routePresetEditorTitle">
+  <form id="routePresetForm">
+    <div class="dialog-head"><h2 id="routePresetEditorTitle">编辑路由预设</h2></div>
+    <div class="dialog-body route-editor-fields">
+      <label class="field">网关 IPv4<input id="routeEditGateway" required autocomplete="off"></label>
+      <label class="field">路由跃点<input id="routeEditMetric" type="number" min="0" max="65535" step="1" required></label>
+      <label class="field">目标网段（每行一个 IPv4 CIDR）<textarea id="routeEditDestinations" rows="5" required></textarea></label>
+      <label class="field">Linux 网卡（可选）<input id="routeEditLinuxInterface" maxlength="15" autocomplete="off"></label>
+      <p class="network-quiet" id="routeEditError" role="status" hidden></p>
+    </div>
+    <div class="dialog-actions">
+      <button class="secondary" id="cancelRoutePresetEdit" type="button">取消</button>
+      <button class="primary" id="saveRoutePresetEdit" type="submit">保存预设</button>
+    </div>
+  </form>
+</dialog>
 <div data-page="settings" hidden>
 <section class="panel"><div class="panel-title"><div><h2>关闭行为</h2><p>设置点击窗口关闭按钮后的操作。</p></div></div><form id="desktopSettingsForm"><div class="sync-fields"><label class="field">关闭窗口时<select id="closeAction"><option value="exit">退出应用</option><option value="minimize">最小化到状态栏（系统托盘）</option></select><small>关闭后隐藏窗口，Flow 继续运行；点击系统托盘图标或选择“显示 Flow”恢复，托盘菜单可退出应用。</small></label></div><div class="sync-actions"><button class="primary" type="submit">保存设置</button></div></form><div class="sync-status" id="preferencesStatus" role="status">正在读取桌面设置…</div></section>
 <section class="panel" id="sync"><div class="panel-title"><div><h2>WebDAV 规则同步</h2><p>在多台电脑间同步应用与域名规则。使用独立的 Flow 配置档。</p></div></div><form id="syncForm"><div class="sync-fields"><label class="field">服务商<select id="syncProvider"><option value="custom">自定义 WebDAV</option><option value="jianguoyun">坚果云</option><option value="nextcloud">Nextcloud</option><option value="synology">群晖 NAS</option></select></label><label class="field">WebDAV 服务地址<input id="syncUrl" type="url" required placeholder="https://dav.example.com/dav/" autocomplete="off"><small>填写 WebDAV 完整入口；HTTPS 请使用证书绑定的域名。</small></label><label class="field">账号<input id="syncUsername" autocomplete="off"></label><label class="field">密码 / 应用专用密码<input id="syncPassword" type="password" autocomplete="new-password" placeholder="留空保留已保存的密码"></label><label class="field">远程目录<input id="syncDirectory" value="flow-sync" required><small>相对于 WebDAV 根目录，例如 flow-sync；不是服务器磁盘路径。</small></label><label class="field">配置档名称<input id="syncProfile" value="default" required></label></div><div class="sync-description"><label class="check"><input id="syncAuto" type="checkbox">规则修改后自动上传（每 10 秒检查，不自动下载；远程冲突时暂停覆盖）。</label><p>只同步应用规则和域名规则。WebDAV 密码、Clash 连接设置、RustDesk 绕过开关、连接记录及流量均保留在本机。同步文件中的应用路径可能因操作系统不同而需要调整，代理组名称须在各设备保持一致。</p><p>请先保存同步设置，再测试连接或同步。HTTP 地址不加密传输，请优先使用 HTTPS。账号密码仅保存于本机。</p></div><div class="sync-actions"><button class="primary" type="submit">保存同步设置</button><button class="secondary" type="button" id="syncTest">测试已保存设置</button><button class="secondary" type="button" id="syncPreview">查看远程规则</button><button class="secondary" type="button" id="syncUpload">上传本机规则</button><button class="secondary" type="button" id="syncDownload">下载远程规则</button></div></form><div class="sync-status" id="syncStatus" role="status">正在读取同步设置…</div></section>
@@ -86,10 +173,144 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const bytes=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(1)+' GB';
 const equivalent=(a,b)=>state?.platform==='Windows'?String(a).replaceAll('/','\\').toLowerCase()===String(b).replaceAll('/','\\').toLowerCase():a===b;
 const same=(a,b)=>a.type===b.type&&equivalent(a.value,b.value);
-const pages={applications:{name:'应用分流',title:'应用分流',subtitle:'查看当前连接，为应用单独指定代理或直连。'},rustdesk:{name:'TUN 直连地址',title:'TUN 直连地址',subtitle:'管理 RustDesk 的地址排除，让远端连接直接经过物理网卡。'},settings:{name:'设置',title:'设置',subtitle:'管理窗口关闭行为与 WebDAV 规则同步。'}};
+const pages={applications:{name:'应用分流',title:'应用分流',subtitle:'查看当前连接，为应用单独指定代理或直连。'},rustdesk:{name:'TUN 直连地址',title:'TUN 直连地址',subtitle:'管理 RustDesk 的地址排除，让远端连接直接经过物理网卡。'},network:{name:'网络出口',title:'网络出口',subtitle:'检查本机 IP、默认路由与多出口配置。'},settings:{name:'设置',title:'设置',subtitle:'管理窗口关闭行为与 WebDAV 规则同步。'}};
 let currentPage;
 const pageScrollPositions=new Map();
-function routePage(){const hash=location.hash.slice(1);const nextPage=Object.prototype.hasOwnProperty.call(pages,hash)?hash:'applications';if(nextPage===currentPage)return;if(currentPage)pageScrollPositions.set(currentPage,[window.scrollX,window.scrollY]);currentPage=nextPage;const page=pages[currentPage];document.querySelectorAll('[data-page]').forEach(el=>el.hidden=el.dataset.page!==currentPage);document.querySelectorAll('.sidebar .nav').forEach(link=>{const active=link.getAttribute('href')==='#'+currentPage;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});$('pageCrumb').textContent=page.name;$('pageTitle').textContent=page.title;$('pageSubtitle').textContent=page.subtitle;$('pageSelect').value=currentPage;$('addBtn').hidden=currentPage!=='applications';document.title=page.name+' · Flow'+(state?.version?' '+state.version:'');window.scrollTo(...(pageScrollPositions.get(currentPage)||[0,0]))}
+function routePage(){const hash=location.hash.slice(1);const nextPage=Object.prototype.hasOwnProperty.call(pages,hash)?hash:'applications';if(nextPage===currentPage)return;if(currentPage)pageScrollPositions.set(currentPage,[window.scrollX,window.scrollY]);currentPage=nextPage;const page=pages[currentPage];document.querySelectorAll('[data-page]').forEach(el=>el.hidden=el.dataset.page!==currentPage);document.querySelectorAll('.sidebar .nav').forEach(link=>{const active=link.getAttribute('href')==='#'+currentPage;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});$('pageCrumb').textContent=page.name;$('pageTitle').textContent=page.title;$('pageSubtitle').textContent=page.subtitle;$('pageSelect').value=currentPage;$('addBtn').hidden=currentPage!=='applications';document.title=page.name+' · Flow'+(state?.version?' '+state.version:'');window.scrollTo(...(pageScrollPositions.get(currentPage)||[0,0]));if(currentPage==='network')void loadNetwork()}
+let networkPlans=null;
+let routePresets=[];
+let routeApplyAvailable=false,routeApplying=false,editedRouteId=null;
+const selectedRoutePreset=()=>routePresets[Number($('routePresetSelect').value)];
+function setRouteStatus(message){
+  $('routePresetStatus').textContent=message;
+  $('routePresetStatus').hidden=!message;
+}
+function showRoutePreset(){
+  const preset=selectedRoutePreset();
+  const gatewayStatus=$('routeGatewayStatus');
+  gatewayStatus.hidden=!preset?.gateway_interfaces;
+  const direct=preset?.gateway_interfaces?.length>0;
+  $('applyRoutePreset').disabled=!direct||routeApplying;
+  if(!preset)return;
+  if(preset.gateway_interfaces){
+    gatewayStatus.textContent=direct
+      ? `网关 ${preset.gateway} 的同网段网卡：${preset.gateway_interfaces.map(item=>item.name).join('、')}`
+      : `网关 ${preset.gateway} 不在当前网卡网段内。请连接对应路由器，或为连接该路由器的网卡配置同网段的本机 IP，然后重新检查。`;
+  }
+  $('routePresetSummary').textContent=`${preset.name} · ${preset.routes.length} 个目标网段`;
+  $('routePresetRows').innerHTML=preset.routes.map(route=>{
+    const state=route.conflict?'存在不同网关或跃点':route.active===null?'未检查':route.active&&route.persistent?'生效且永久':route.active?'仅当前生效':route.persistent?'已保存，当前未生效':'未配置';
+    return `<tr><td class="network-value">${esc(route.destination)}</td><td class="network-value">${esc(preset.gateway)}</td><td>${esc(preset.metric)}</td><td>${state}</td></tr>`;
+  }).join('');
+}
+function loadRoutePresets(presets){
+  const select=$('routePresetSelect');
+  const previous=routePresets[Number(select.value)]?.name;
+  routePresets=presets;
+  select.replaceChildren(...presets.map((preset,index)=>new Option(preset.name,index)));
+  const selected=presets.findIndex(preset=>preset.name===previous);
+  if(presets.length)select.value=String(Math.max(0,selected));
+  select.disabled=!presets.length;
+  $('copyWindowsRoutes').disabled=$('copyLinuxRoutes').disabled=!presets.length;
+  $('editRoutePreset').disabled=!presets.length;
+  $('applyRoutePreset').hidden=!routeApplyAvailable;
+  $('vpdnOption').hidden=!routeApplyAvailable;
+  $('applyRoutePreset').disabled=!presets.length||routeApplying;
+  showRoutePreset();
+}
+$('routePresetSelect').onchange=()=>{setRouteStatus('');showRoutePreset()};
+$('editRoutePreset').onclick=()=>{
+  const preset=selectedRoutePreset();
+  if(!preset)return;
+  editedRouteId=preset.id;
+  $('routePresetEditorTitle').textContent=`编辑 ${preset.name}`;
+  $('routeEditGateway').value=preset.gateway;
+  $('routeEditMetric').value=preset.metric;
+  $('routeEditDestinations').value=preset.routes.map(route=>route.destination).join('\n');
+  $('routeEditLinuxInterface').value=preset.linux_interface||'';
+  $('routeEditError').hidden=true;
+  $('routePresetEditor').showModal();
+};
+$('cancelRoutePresetEdit').onclick=()=>$('routePresetEditor').close();
+$('routePresetForm').onsubmit=async event=>{
+  event.preventDefault();
+  const config={gateway:$('routeEditGateway').value.trim(),metric:Number($('routeEditMetric').value),
+    destinations:$('routeEditDestinations').value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean),
+    linux_interface:$('routeEditLinuxInterface').value.trim()||null};
+  $('saveRoutePresetEdit').disabled=true;
+  $('routeEditError').hidden=true;
+  try{
+    await request('/api/network/preset',{id:editedRouteId,config});
+    $('routePresetEditor').close();
+    setRouteStatus('预设已保存，可一键设置。');
+    await loadNetwork();
+  }catch(error){$('routeEditError').textContent=error.message;$('routeEditError').hidden=false}
+  finally{$('saveRoutePresetEdit').disabled=false}
+};
+$('applyRoutePreset').onclick=async()=>{
+  const preset=selectedRoutePreset();
+  if(!preset?.gateway_interfaces?.length||routeApplying||!routeApplyAvailable)return;
+  const config={gateway:preset.gateway,metric:preset.metric,
+    destinations:preset.routes.map(route=>route.destination),linux_interface:preset.linux_interface};
+  const vpdnOnly=$('vpdnOnly').checked;
+  const vpdnNotice=vpdnOnly?'\n将忽略这张 VPDN 网卡的默认路由，保留 DHCP 地址和 DNS。':'';
+  if(!window.confirm(`为 ${preset.name} 设置 Windows 永久路由？\n\n网关：${config.gateway}\n跃点：${config.metric}\n${config.destinations.join('\n')}${vpdnNotice}`))return;
+  routeApplying=true;
+  $('applyRoutePreset').disabled=true;
+  setRouteStatus('请在 Windows 管理员提示中确认。');
+  try{
+    await request('/api/network/apply',{id:preset.id,config,vpdn_only:vpdnOnly});
+    setRouteStatus(vpdnOnly?'永久路由已设置，VPDN 网卡已忽略默认路由。':'永久路由已设置。');
+  }catch(error){setRouteStatus(error.message)}
+  finally{routeApplying=false;await loadNetwork()}
+};
+for(const [id,key] of [['copyWindowsRoutes','windows_command'],['copyLinuxRoutes','linux_command']]){
+  $(id).onclick=async()=>{
+    const preset=routePresets[Number($('routePresetSelect').value)];
+    if(!preset)return;
+    try{await navigator.clipboard.writeText(preset.routes.map(route=>route[key]).join('\n'));toast('已复制路由命令。')}
+    catch{toast('无法复制路由命令。',true)}
+  };
+}
+async function loadNetwork(){
+  if($('networkRefresh').disabled)return;
+  $('networkRefresh').disabled=true;
+  $('copyNetworkPlan').disabled=true;
+  $('networkStatus').textContent='正在读取本机网络…';
+  $('networkPlans').hidden=true;
+  networkPlans=null;
+  try{
+    const report=await request('/api/network');
+    routeApplyAvailable=Boolean(report.can_apply);
+    loadRoutePresets(report.presets||[]);
+    const rows=(items,colspan)=>items.join('')||`<tr><td colspan="${colspan}" class="muted">无</td></tr>`;
+    const describe=(exit,role,primary)=>`<div class="network-exit"><div class="network-exit-heading">
+      <strong>${esc(exit.interface_name)} <span class="network-role">#${esc(exit.interface_index)}</span></strong>
+      <span class="network-role${primary?' primary-exit':''}">${role}</span></div>
+      <dl><dt>网关</dt><dd class="network-value">${esc(exit.gateway)}</dd>
+      <dt>有效跃点</dt><dd class="network-value">${esc(exit.effective_metric)}</dd>
+      <dt>本机 IP</dt><dd class="network-value network-ip-list">${exit.source_addresses.map(ip=>`<code>${esc(ip)}</code>`).join('')}</dd></dl></div>`;
+    $('networkPlans').innerHTML=report.exit_plans.map(plan=>`<section class="network-lane"><h3>${esc(plan.family)}</h3>
+      ${plan.primary.length?plan.primary.map(exit=>describe(exit,plan.primary.length>1?'并列首选':'首选',true)).join(''):'<p class="network-quiet">无可用默认出口</p>'}
+      ${plan.backup.map(exit=>describe(exit,'备选',false)).join('')}</section>`).join('');
+    $('networkPlans').hidden=Boolean(report.inspection_error);
+    const routes=[...report.active_routes.map(route=>['生效',route]),...report.persistent_routes.map(route=>['永久',route])];
+    $('networkRoutes').innerHTML=rows(routes.map(([label,route])=>`<tr><td>${label}</td><td>${esc(route.family)}</td><td>${esc(route.interface_name)} #${esc(route.interface_index)}</td><td>${esc(route.gateway)}</td><td>${esc(route.route_metric)}</td><td>${esc(route.interface_metric??'—')}</td><td>${esc(route.effective_metric??'—')}</td></tr>`),7);
+    $('networkAddresses').innerHTML=rows(report.interfaces.map(item=>`<tr><td>${esc(item.name)} #${esc(item.index)}</td><td>${esc(item.family)}</td><td>${item.connected?'已连接':'未连接'}</td><td>${item.addresses.map(address=>esc(`${address.ip}/${address.prefix}`)).join('<br>')||'—'}</td></tr>`),4);
+    networkPlans=report.exit_plans;
+    $('copyNetworkPlan').disabled=!networkPlans.some(plan=>plan.primary.length);
+    $('networkStatus').textContent=report.inspection_error||`已读取 ${report.active_routes.length} 条生效默认路由、${report.persistent_routes.length} 条永久默认路由。`;
+  }catch(error){
+    for(const id of ['networkPlans','networkRoutes','networkAddresses'])$(id).replaceChildren();
+    $('networkStatus').textContent=error.message;
+  }finally{$('networkRefresh').disabled=false}
+}
+$('networkRefresh').onclick=loadNetwork;
+$('copyNetworkPlan').onclick=async()=>{
+  if(!networkPlans)return;
+  try{await navigator.clipboard.writeText(JSON.stringify(networkPlans,null,2));toast('已复制出口配置。')}
+  catch{toast('无法复制出口配置。',true)}
+};
 window.addEventListener('hashchange',routePage);$('pageSelect').onchange=e=>{location.hash=e.target.value};routePage();
 function toast(message,error=false){clearTimeout(toastTimer);$('toast').textContent=message;$('toast').className='toast show'+(error?' error':'');toastTimer=setTimeout(()=>$('toast').classList.remove('show'),6500)}
 async function request(path,body){const r=await fetch(path,{cache:'no-store',headers:body?{'Content-Type':'application/json','X-Requested-With':'RustDeskTrafficManager'}:{},method:body?'POST':'GET',body:body?JSON.stringify(body):undefined});const data=await r.json();if(!r.ok)throw new Error(data.error||'请求失败');return data}

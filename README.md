@@ -46,6 +46,8 @@
 - `--once`：执行一次日志扫描与规则应用
 - `--service [--data-dir <路径>]`：无界面后台常驻规则服务
 - `--doctor`：输出 Clash API 连通性与环境诊断 JSON
+- `--network-check`：在 Windows 输出本机 IP、当前和永久默认路由及主备出口建议 JSON
+- 「网络出口 → 路局路由预设」可编辑网关、目标网段和跃点。在 Windows 点击「一键设置」并确认管理员授权后写入永久路由。其他系统可复制命令。
 - `--uninstall`：移除本工具注入的规则与 TUN 路由排除
 
 macOS 安装包使用 ad-hoc 签名，构建流程会验证应用签名。正式签名与公证需要另行配置 Apple Developer ID。
@@ -60,4 +62,5 @@ macOS 安装包使用 ad-hoc 签名，构建流程会验证应用签名。正式
 - `src-tauri/src/background_service.rs`：跨平台用户级后台常驻注册
 - `src-tauri/src/icons.rs`：本机应用图标提取与缓存
 - `src-tauri/src/server.rs`：本机回环 HTTP 管理服务与在线更新接口
+- `shared/toolbox-network`：公共本机网络检查库。Flow 的「网络出口」页可检查路由并复制主备配置 JSON。
 - `ui/index.html`：零构建原生管理界面（编译期嵌入二进制）

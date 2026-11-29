@@ -446,6 +446,10 @@ fn handle_request(
         (&Method::Get, "/api/service") => {
             reply_json(req, 200, &service.public_json());
         }
+        (&Method::Get, "/api/network") => match crate::network::report(data_dir) {
+            Ok(report) => reply_json(req, 200, &report),
+            Err(error) => reply_json(req, 500, &json!({"error": error})),
+        },
         (&Method::Get, "/api/preferences") => {
             let p = data_dir.join("desktop.json");
             let close_action = fs::read_to_string(&p)
@@ -508,6 +512,17 @@ fn handle_request(
             }
 
             match path {
+                "/api/network/preset" | "/api/network/apply" => {
+                    let result = if path == "/api/network/preset" {
+                        crate::network::save(data_dir, &data)
+                    } else {
+                        crate::network::apply(data_dir, &data)
+                    };
+                    match result {
+                        Ok(()) => reply_json(req, 200, &json!({"ok": true})),
+                        Err(error) => reply_json(req, 400, &json!({"error": error})),
+                    }
+                }
                 "/api/service" => {
                     let Some(enabled) = data.get("enabled").and_then(Value::as_bool) else {
                         reply_json(req, 400, &json!({"error": "后台常驻开关格式不正确。"}));
