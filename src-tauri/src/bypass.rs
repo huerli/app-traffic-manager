@@ -307,54 +307,42 @@ pub fn resolve_rustdesk_servers() -> Vec<String> {
     list
 }
 
-#[cfg(unix)]
-fn unix_socket_http(
-    socket_path: &Path,
-    method: &str,
-    endpoint: &str,
-    body: Option<&str>,
+fn clash_client() -> reqwest::blocking::ClientBuilder {
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+}
+
+fn send_clash_request(
+    request: reqwest::blocking::RequestBuilder,
+    body: Option<&Value>,
     secret: &str,
-) -> Result<Option<Value>, String> {
-    use std::io::Write;
-    use std::os::unix::net::UnixStream;
-    let mut stream = UnixStream::connect(socket_path).map_err(|e| e.to_string())?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-    let payload = body.unwrap_or("");
-    let mut req = format!(
-        "{method} {endpoint} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-        payload.len()
-    );
+) -> Result<reqwest::blocking::Response, reqwest::Error> {
+    let mut request = request.header("Content-Type", "application/json");
     if !secret.is_empty() {
-        req.push_str(&format!("Authorization: Bearer {secret}\r\n"));
+        request = request.bearer_auth(secret);
     }
-    req.push_str("\r\n");
-    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    if !payload.is_empty() {
-        stream.write_all(payload.as_bytes()).map_err(|e| e.to_string())?;
+    if let Some(body) = body {
+        request = request.json(body);
     }
-    let mut resp = Vec::new();
-    stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
-    let split = resp
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("Clash Unix socket 返回无效 HTTP 响应")?;
-    let head = String::from_utf8_lossy(&resp[..split]);
-    let status: u16 = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .ok_or("Clash Unix socket 无法解析状态码")?;
-    if !(200..300).contains(&status) {
-        return Err(format!("Clash API returned HTTP {status}"));
+    request.send()
+}
+
+fn read_clash_response(response: reqwest::blocking::Response) -> Result<Option<Value>, String> {
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("Clash API returned HTTP {}", status.as_u16()));
     }
-    let body_bytes = &resp[split + 4..];
-    if body_bytes.is_empty() {
+    let bytes = response
+        .bytes()
+        .map_err(|e| format!("读取 Clash API 响应失败：{e}"))?;
+    if bytes.is_empty() {
         return Ok(None);
     }
-    let parsed: Value = serde_json::from_slice(body_bytes).map_err(|e| e.to_string())?;
-    Ok(Some(parsed))
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| format!("Clash API 响应不是有效 JSON：{e}"))
 }
 
 pub fn clash_api(
@@ -366,17 +354,24 @@ pub fn clash_api(
     override_ctrl: Option<&str>,
 ) -> Result<Option<Value>, String> {
     let mut secret = yaml_str(config, "secret").unwrap_or("").to_string();
+    let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
 
     #[cfg(unix)]
     if override_ctrl.is_none() {
-        let unix_cfg = yaml_str(config, "external-controller-unix");
-        for sock in crate::runtime_paths::socket_candidates(unix_cfg, clash) {
-            if !sock.exists() {
+        let socket_path = yaml_str(config, "external-controller-unix");
+        let target_url = format!("http://localhost{endpoint}");
+        for socket in crate::runtime_paths::socket_candidates(socket_path, clash) {
+            if !socket.exists() {
                 continue;
             }
-            if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
-                let body_str = body.map(|v| serde_json::to_string(v).unwrap_or_default());
-                return unix_socket_http(&sock, method, endpoint, body_str.as_deref(), &secret);
+            let client = clash_client()
+                .unix_socket(socket)
+                .build()
+                .map_err(|e| e.to_string())?;
+            match send_clash_request(client.request(method.clone(), &target_url), body, &secret) {
+                Ok(response) => return read_clash_response(response),
+                Err(e) if e.is_connect() => continue,
+                Err(e) => return Err(format!("无法通过 Unix socket 请求 Clash API：{e}")),
             }
         }
     }
@@ -409,33 +404,10 @@ pub fn clash_api(
         return Err("Controller must listen on loopback; use 127.0.0.1:PORT".into());
     }
     let target_url = format!("{}{}", parsed.origin().ascii_serialization(), endpoint);
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let req_method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-    let mut req = client
-        .request(req_method, &target_url)
-        .header("Content-Type", "application/json");
-    if !secret.is_empty() {
-        req = req.header("Authorization", format!("Bearer {secret}"));
-    }
-    if let Some(b) = body {
-        req = req.json(b);
-    }
-    let resp = req.send().map_err(|e| format!("无法连接 Clash API：{e}"))?;
-    let status = resp.status();
-    let bytes = resp.bytes().map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        return Err(format!("Clash API returned HTTP {}", status.as_u16()));
-    }
-    if bytes.is_empty() {
-        return Ok(None);
-    }
-    let val: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    Ok(Some(val))
+    let client = clash_client().build().map_err(|e| e.to_string())?;
+    let response = send_clash_request(client.request(method, &target_url), body, &secret)
+        .map_err(|e| format!("无法连接 Clash API：{e}"))?;
+    read_clash_response(response)
 }
 
 pub fn script_wrapper(routes: &[String], rules: &[String]) -> String {
