@@ -339,6 +339,12 @@ fn run_desktop(data: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let data_for_setup = data.to_path_buf();
     let data_for_exit = data.to_path_buf();
 
+    toolbox_updater::ensure_linux_desktop_icon(
+        "flow-traffic-manager",
+        "Flow · 应用流量管理",
+        include_bytes!("../icons/flow.png"),
+    );
+
     let app = tauri::Builder::default()
         .manage(DashboardUrl(Mutex::new(None)))
         .manage(EmbeddedState {
@@ -383,6 +389,9 @@ fn run_desktop(data: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 });
             if let Some(icon) = app.default_window_icon() {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_icon(icon.clone());
+                }
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
