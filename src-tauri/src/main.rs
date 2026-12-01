@@ -2,6 +2,7 @@
 
 mod background_service;
 mod bypass;
+mod domain_routes;
 mod icons;
 mod network;
 mod policies;
@@ -283,7 +284,7 @@ fn main() {
                 .and_then(|_| Watcher::open(&data))
                 .and_then(|mut w| {
                     let routes = w.scan();
-                    w.apply(&routes, false)
+                    w.apply_once(&routes)
                 }),
             "uninstall" => Watcher::open(&data).and_then(|mut w| w.apply(&[], true)),
             "doctor" => doctor_report(&data).map(|rep| {

@@ -16,6 +16,14 @@ pub struct RuleItem {
     pub target: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub real_ip: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_bypass: bool,
+}
+
+impl RuleItem {
+    pub fn is_direct_domain(&self) -> bool {
+        self.target == "DIRECT" && matches!(self.rule_type.as_str(), "DOMAIN" | "DOMAIN-SUFFIX")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -229,6 +237,7 @@ pub fn validate_policies(
             value: name.to_string(),
             target: target.to_string(),
             real_ip: false,
+            auto_bypass: false,
         });
     }
 
@@ -290,15 +299,22 @@ pub fn validate_policies(
                 .map(|value| value.as_bool().ok_or("返回真实 IP 开关格式不正确"))
                 .transpose()?
                 .unwrap_or(false);
-            if real_ip && (target != "DIRECT" || !matches!(rtype, "DOMAIN" | "DOMAIN-SUFFIX")) {
-                return Err("仅直连域名规则支持返回真实 IP".into());
-            }
-            normalized_domains.push(RuleItem {
+            let auto_bypass = r
+                .get("auto_bypass")
+                .map(|value| value.as_bool().ok_or("自动绕过 TUN 开关格式不正确"))
+                .transpose()?
+                .unwrap_or(false);
+            let rule = RuleItem {
                 rule_type: rtype.to_string(),
                 value: normalized,
                 target: target.to_string(),
                 real_ip,
-            });
+                auto_bypass,
+            };
+            if (real_ip || auto_bypass) && !rule.is_direct_domain() {
+                return Err("仅直连域名规则支持返回真实 IP 或自动绕过 TUN".into());
+            }
+            normalized_domains.push(rule);
         }
     }
 

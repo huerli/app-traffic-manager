@@ -285,6 +285,7 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
         "peers": peers,
         "servers": w.server_cache,
         "routes": w.state.managed_routes,
+        "domain_routes": w.applied_domain_routes,
         "fake_ip_whitelist": config.get("dns").and_then(|v| v.as_mapping())
             .is_some_and(|dns| yaml_str(dns, "enhanced-mode") == Some("fake-ip")
                 && yaml_str(dns, "fake-ip-filter-mode") == Some("whitelist")),

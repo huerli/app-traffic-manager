@@ -1,0 +1,235 @@
+use crate::{bypass::clash_api, policies::normalize_cidr};
+use serde_yaml::Mapping;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::{IpAddr, ToSocketAddrs},
+    path::Path,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
+enum RecordType {
+    A,
+    Aaaa,
+}
+
+type Query = (String, RecordType);
+type Answer = Result<(Vec<IpAddr>, Duration), String>;
+
+struct CachedAnswer {
+    ips: Vec<IpAddr>,
+    refresh_at: Instant,
+    expires_at: Instant,
+}
+
+#[derive(Default)]
+pub struct DomainRoutes {
+    cache: BTreeMap<Query, CachedAnswer>,
+    pending: BTreeMap<Query, JoinHandle<Answer>>,
+}
+
+impl DomainRoutes {
+    pub fn refresh(
+        &mut self,
+        domains: &BTreeSet<String>,
+        config: &Mapping,
+        clash: &Path,
+        controller: Option<&str>,
+        wait: bool,
+    ) {
+        self.cache.retain(|(name, _), _| domains.contains(name));
+        let mut queried = BTreeSet::new();
+        loop {
+            let finished: Vec<_> = self
+                .pending
+                .iter()
+                .filter(|(_, job)| wait || job.is_finished())
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in finished {
+                let result = self.pending.remove(&key).unwrap().join();
+                if domains.contains(&key.0) {
+                    let now = Instant::now();
+                    let entry = self.cache.entry(key.clone()).or_insert(CachedAnswer {
+                        ips: Vec::new(),
+                        refresh_at: now,
+                        expires_at: now,
+                    });
+                    match result {
+                        Ok(Ok((ips, ttl))) => {
+                            entry.ips = ips;
+                            entry.refresh_at = now + (ttl / 2).min(Duration::from_secs(300));
+                            entry.expires_at = now + ttl;
+                        }
+                        _ => entry.refresh_at = now + Duration::from_secs(15),
+                    }
+                }
+                queried.insert(key);
+            }
+
+            let now = Instant::now();
+            let capacity = 4usize.saturating_sub(self.pending.len());
+            let mut due: Vec<_> = domains
+                .iter()
+                .flat_map(|name| [RecordType::A, RecordType::Aaaa].map(|kind| (name.clone(), kind)))
+                .filter(|key| {
+                    !self.pending.contains_key(key)
+                        && !queried.contains(key)
+                        && self
+                            .cache
+                            .get(key)
+                            .is_none_or(|cached| cached.refresh_at <= now)
+                })
+                .collect();
+            due.sort_by_key(|key| self.cache.get(key).map(|cached| cached.refresh_at));
+            if due.is_empty() || capacity == 0 {
+                break;
+            }
+            for key in due.into_iter().take(capacity) {
+                let (name, record) = key.clone();
+                let config = config.clone();
+                let clash = clash.to_path_buf();
+                let controller = controller.map(str::to_owned);
+                self.pending.insert(
+                    key,
+                    thread::spawn(move || {
+                        lookup(&config, &clash, controller.as_deref(), &name, record)
+                    }),
+                );
+            }
+            if !wait {
+                break;
+            }
+        }
+    }
+
+    pub fn resolved(
+        &self,
+        domains: &BTreeSet<String>,
+        config: &Mapping,
+    ) -> BTreeMap<String, Vec<String>> {
+        let dns = config.get("dns").and_then(serde_yaml::Value::as_mapping);
+        let ranges: Vec<_> = ["fake-ip-range", "fake-ip-range6"]
+            .into_iter()
+            .filter_map(|key| dns?.get(key)?.as_str())
+            .chain(["198.18.0.0/15", "2001:2::/48"])
+            .filter_map(|range| {
+                let (_, prefix) = range.split_once('/')?;
+                let ipv6 = range.contains(':');
+                Some((normalize_cidr(range, ipv6).ok()?, prefix, ipv6))
+            })
+            .collect();
+        let now = Instant::now();
+        let mut resolved: BTreeMap<String, Vec<String>> = domains
+            .iter()
+            .map(|name| (name.clone(), Vec::new()))
+            .collect();
+        for ((name, _), answer) in &self.cache {
+            if answer.expires_at <= now {
+                continue;
+            }
+            let Some(routes) = resolved.get_mut(name) else {
+                continue;
+            };
+            for ip in &answer.ips {
+                if ranges.iter().any(|(network, prefix, ipv6)| {
+                    *ipv6 == ip.is_ipv6()
+                        && normalize_cidr(&format!("{ip}/{prefix}"), *ipv6)
+                            .is_ok_and(|cidr| &cidr == network)
+                }) {
+                    continue;
+                }
+                routes.push(format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }));
+            }
+        }
+        resolved
+    }
+}
+
+fn lookup(
+    config: &Mapping,
+    clash: &Path,
+    controller: Option<&str>,
+    name: &str,
+    record: RecordType,
+) -> Answer {
+    let ipv4 = matches!(record, RecordType::A);
+    let dns = config.get("dns").and_then(serde_yaml::Value::as_mapping);
+    if !dns.is_some_and(|dns| dns.get("enable").and_then(serde_yaml::Value::as_bool) == Some(true))
+    {
+        let ips: BTreeSet<_> = (name, 0)
+            .to_socket_addrs()
+            .map_err(|err| err.to_string())?
+            .map(|addr| addr.ip())
+            .filter(|&ip| usable_ip(ip, ipv4))
+            .collect();
+        return Ok((ips.into_iter().collect(), Duration::from_secs(60)));
+    }
+    let (kind, code) = match record {
+        RecordType::A => ("A", 1),
+        RecordType::Aaaa => ("AAAA", 28),
+    };
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("name", name)
+        .append_pair("type", kind)
+        .finish();
+    let reply = clash_api(
+        config,
+        clash,
+        "GET",
+        &format!("/dns/query?{query}"),
+        None,
+        controller,
+    )?
+    .ok_or("Mihomo 未返回 DNS 结果")?;
+    match reply["Status"].as_u64() {
+        Some(3) => return Ok((Vec::new(), Duration::from_secs(30))),
+        Some(0) if reply["TC"].as_bool() != Some(true) => (),
+        _ => return Err("Mihomo DNS 查询失败".into()),
+    }
+    let answers = reply["Answer"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut owner = name.trim_end_matches('.').to_ascii_lowercase();
+    let mut ttl = 600;
+    let mut seen = BTreeSet::new();
+    let mut ips = BTreeSet::new();
+    while seen.insert(owner.clone()) {
+        let mut alias = None;
+        for answer in answers.iter().filter(|answer| {
+            answer["name"]
+                .as_str()
+                .is_some_and(|value| value.trim_end_matches('.').eq_ignore_ascii_case(&owner))
+        }) {
+            let data = answer["data"].as_str().unwrap_or("").trim();
+            match answer["type"].as_u64() {
+                Some(5) => alias = Some(data.trim_end_matches('.').to_ascii_lowercase()),
+                Some(value) if value == code => {
+                    if let Ok(ip) = data.parse::<IpAddr>() {
+                        if usable_ip(ip, ipv4) {
+                            ips.insert(ip);
+                        }
+                    }
+                }
+                _ => continue,
+            }
+            ttl = ttl.min(answer["TTL"].as_u64().unwrap_or(30));
+        }
+        let Some(next) = alias else { break };
+        owner = next;
+    }
+    let ttl = if ips.is_empty() {
+        30
+    } else {
+        ttl.clamp(10, 600)
+    };
+    Ok((ips.into_iter().collect(), Duration::from_secs(ttl)))
+}
+
+fn usable_ip(ip: IpAddr, ipv4: bool) -> bool {
+    ip.is_ipv4() == ipv4
+        && !ip.is_unspecified()
+        && !ip.is_loopback()
+        && !ip.is_multicast()
+        && !matches!(ip, IpAddr::V4(ip) if ip.is_link_local() || ip.is_broadcast())
+        && !matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local() || ip.to_ipv4_mapped().is_some())
+}

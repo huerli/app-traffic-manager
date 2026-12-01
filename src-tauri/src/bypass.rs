@@ -1,6 +1,7 @@
 //! RustDesk peer learning, Clash Verge YAML/Script.js management, and Clash API client.
 
 use crate::{
+    domain_routes::DomainRoutes,
     policies::{direct_routes, Policies},
     runtime_paths::{clash_roots, default_data_dir, rustdesk_configs, rustdesk_logs, APP_NAMES},
 };
@@ -9,7 +10,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     io::{Read, Seek, SeekFrom},
     net::{IpAddr, ToSocketAddrs},
@@ -593,6 +594,8 @@ pub struct Watcher {
     offsets: HashMap<PathBuf, u64>,
     pub server_cache: Vec<String>,
     server_at: f64,
+    domain_routes: DomainRoutes,
+    pub applied_domain_routes: BTreeMap<String, Vec<String>>,
 }
 
 impl Watcher {
@@ -632,6 +635,8 @@ impl Watcher {
             offsets: HashMap::new(),
             server_cache: Vec::new(),
             server_at: 0.0,
+            domain_routes: DomainRoutes::default(),
+            applied_domain_routes: BTreeMap::new(),
         })
     }
 
@@ -731,12 +736,57 @@ impl Watcher {
     }
 
     pub fn apply(&mut self, routes: &[String], uninstall: bool) -> Result<(), String> {
+        self.apply_with_dns(routes, uninstall, false)
+    }
+
+    pub fn apply_once(&mut self, routes: &[String]) -> Result<(), String> {
+        self.apply_with_dns(routes, false, true)
+    }
+
+    fn apply_with_dns(
+        &mut self,
+        routes: &[String],
+        uninstall: bool,
+        wait_for_dns: bool,
+    ) -> Result<(), String> {
         let script_path = self.clash.join("profiles/Script.js");
         let config_path = self.clash.join("clash-verge.yaml");
         let raw_script = fs::read_to_string(&script_path)
             .map_err(|e| format!("读取 Script.js 失败：{e}"))?;
         let old_script = raw_script.strip_prefix('\u{feff}').unwrap_or(&raw_script);
         let base_script = strip_managed_block(old_script);
+        let mut config = read_yaml(&config_path)?;
+        let dns = config.get("dns").and_then(serde_yaml::Value::as_mapping);
+        let whitelist = dns.is_some_and(|dns| {
+            yaml_str(dns, "enhanced-mode") == Some("fake-ip")
+                && yaml_str(dns, "fake-ip-filter-mode") == Some("whitelist")
+        });
+        let automatic_domains: BTreeSet<_> = self
+            .policies
+            .domains
+            .iter()
+            .filter(|rule| !uninstall && !whitelist && rule.auto_bypass && rule.is_direct_domain())
+            .filter(|rule| {
+                self.policies.domains.iter().find(|candidate| {
+                    match candidate.rule_type.as_str() {
+                        "DOMAIN" => candidate.value == rule.value,
+                        "DOMAIN-SUFFIX" => candidate.value == rule.value
+                            || rule.value.strip_suffix(&candidate.value)
+                                .is_some_and(|prefix| prefix.ends_with('.')),
+                        _ => false,
+                    }
+                }).is_some_and(|first| first.target == "DIRECT")
+            })
+            .map(|rule| rule.value.clone())
+            .collect();
+        self.domain_routes.refresh(
+            &automatic_domains,
+            &config,
+            &self.clash,
+            self.settings.controller.as_deref(),
+            wait_for_dns,
+        );
+        let domain_routes = self.domain_routes.resolved(&automatic_domains, &config);
 
         let mut desired_rules = Vec::new();
         let mut seen_rule = HashSet::new();
@@ -763,7 +813,10 @@ impl Watcher {
         } else {
             let mut out = Vec::new();
             let mut seen = HashSet::new();
-            for r in routes.iter().chain(direct_routes(&self.policies).iter()) {
+            for r in routes.iter()
+                .chain(direct_routes(&self.policies).iter())
+                .chain(domain_routes.values().flatten())
+            {
                 if seen.insert(r.clone()) {
                     out.push(r.clone());
                 }
@@ -771,18 +824,18 @@ impl Watcher {
             out
         };
 
-        let real_ip_domains: Vec<_> = self
+        let mut real_ip_domains: Vec<_> = self
             .policies
             .domains
             .iter()
-            .filter(|rule| {
-                !uninstall
-                    && rule.real_ip
-                    && rule.target == "DIRECT"
-                    && matches!(rule.rule_type.as_str(), "DOMAIN" | "DOMAIN-SUFFIX")
-            })
+            .filter(|rule| !uninstall && rule.real_ip && rule.is_direct_domain())
             .map(|rule| (rule.rule_type.as_str(), rule.value.as_str()))
             .collect();
+        real_ip_domains.extend(
+            domain_routes.iter()
+                .filter(|(_, routes)| !routes.is_empty())
+                .map(|(name, _)| ("DOMAIN", name.as_str())),
+        );
         let new_script = if uninstall {
             base_script.clone()
         } else {
@@ -792,7 +845,6 @@ impl Watcher {
             )
         };
 
-        let mut config = read_yaml(&config_path)?;
         let (filters_changed, managed_filters) =
             update_fake_ip_filters(&mut config, &real_ip_domains, &self.state.managed_fake_ip_filters);
         let mut valid_targets: HashSet<String> = BUILTIN_TARGETS.iter().map(|s| (*s).to_string()).collect();
@@ -873,6 +925,7 @@ impl Watcher {
         let changed = filters_changed || new_routes != original_routes || new_rules != original_rules;
         if !changed && new_script == old_script {
             self.save_state()?;
+            self.applied_domain_routes = domain_routes;
             return Ok(());
         }
 
@@ -957,6 +1010,7 @@ impl Watcher {
                 return Err(err);
             }
         }
+        self.applied_domain_routes = domain_routes;
         Ok(())
     }
 }
