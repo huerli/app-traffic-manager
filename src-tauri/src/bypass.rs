@@ -72,6 +72,8 @@ pub struct WatcherState {
     pub managed_routes: Vec<String>,
     #[serde(default)]
     pub managed_rules: Vec<String>,
+    #[serde(default)]
+    pub managed_fake_ip_filters: Vec<String>,
 }
 
 pub fn now_unix() -> f64 {
@@ -410,9 +412,10 @@ pub fn clash_api(
     read_clash_response(response)
 }
 
-pub fn script_wrapper(routes: &[String], rules: &[String]) -> String {
+pub fn script_wrapper(routes: &[String], rules: &[String], real_ip_domains: &[(&str, &str)]) -> String {
     let routes_json = serde_json::to_string(routes).unwrap_or_else(|_| "[]".into());
     let rules_json = serde_json::to_string(rules).unwrap_or_else(|_| "[]".into());
+    let real_ip_json = serde_json::to_string(real_ip_domains).unwrap_or_else(|_| "[]".into());
     format!(
         "\n{BEGIN_MARK}\n\
 const __rustdeskOriginalMain = main;\n\
@@ -422,6 +425,18 @@ main = function(config, profileName) {{\n\
   config.tun[\"route-exclude-address\"] = [...new Set([\n\
     ...(config.tun[\"route-exclude-address\"] || []), ...{routes_json}\n\
   ])];\n\
+  const realIpDomains = {real_ip_json};\n\
+  const dns = config.dns;\n\
+  if (realIpDomains.length && dns && dns.enable !== false && dns[\"enhanced-mode\"] === \"fake-ip\") {{\n\
+    const mode = dns[\"fake-ip-filter-mode\"] || \"blacklist\";\n\
+    const baseline = dns[\"fake-ip-filter\"] ?? [];\n\
+    if (Array.isArray(baseline) && (mode === \"blacklist\" || mode === \"rule\")) {{\n\
+      const wanted = realIpDomains.map(([type, domain]) => mode === \"rule\"\n\
+        ? `${{type}},${{domain}},real-ip` : type === \"DOMAIN-SUFFIX\" ? `+.${{domain}}` : domain);\n\
+      const added = [...new Set(wanted)].filter(entry => !baseline.includes(entry));\n\
+      if (added.length) dns[\"fake-ip-filter\"] = [...added, ...baseline];\n\
+    }}\n\
+  }}\n\
   // Rules are global but profiles have different groups/nodes. Drop rules whose\n\
   // target is absent here instead of failing validation for the whole profile.\n\
   const targets = new Set([\"DIRECT\", \"REJECT\", \"REJECT-DROP\", \"PASS\", \"COMPATIBLE\", \"GLOBAL\",\n\
@@ -433,6 +448,62 @@ main = function(config, profileName) {{\n\
 }};\n\
 {END_MARK}\n"
     )
+}
+
+fn update_fake_ip_filters(
+    config: &mut serde_yaml::Mapping,
+    domains: &[(&str, &str)],
+    previous: &[String],
+) -> (bool, Vec<String>) {
+    use serde_yaml::Value as Yaml;
+
+    let Some(dns) = config.get_mut("dns").and_then(Yaml::as_mapping_mut) else {
+        return (false, Vec::new());
+    };
+    let original = match dns.get("fake-ip-filter") {
+        Some(Yaml::Sequence(entries)) => entries.clone(),
+        None | Some(Yaml::Null) => Vec::new(),
+        _ => return (false, Vec::new()),
+    };
+    let mut baseline = original.clone();
+    for entry in previous {
+        if let Some(index) = baseline.iter().position(|value| value.as_str() == Some(entry)) {
+            baseline.remove(index);
+        }
+    }
+
+    let mode = dns
+        .get("fake-ip-filter-mode")
+        .and_then(Yaml::as_str)
+        .filter(|mode| !mode.is_empty())
+        .unwrap_or("blacklist");
+    let mut managed = Vec::new();
+    if dns.get("enable").and_then(Yaml::as_bool) != Some(false)
+        && dns.get("enhanced-mode").and_then(Yaml::as_str) == Some("fake-ip")
+        && matches!(mode, "blacklist" | "rule")
+    {
+        for &(kind, domain) in domains {
+            let entry = match (mode, kind) {
+                ("rule", _) => format!("{kind},{domain},real-ip"),
+                (_, "DOMAIN-SUFFIX") => format!("+.{domain}"),
+                _ => domain.to_string(),
+            };
+            if !managed.contains(&entry) && !baseline.iter().any(|v| v.as_str() == Some(&entry)) {
+                managed.push(entry);
+            }
+        }
+    }
+    let updated: Vec<_> = managed
+        .iter()
+        .cloned()
+        .map(Yaml::String)
+        .chain(baseline)
+        .collect();
+    let changed = updated != original;
+    if changed {
+        dns.insert(Yaml::from("fake-ip-filter"), Yaml::Sequence(updated));
+    }
+    (changed, managed)
 }
 
 fn strip_managed_block(script: &str) -> String {
@@ -700,13 +771,30 @@ impl Watcher {
             out
         };
 
+        let real_ip_domains: Vec<_> = self
+            .policies
+            .domains
+            .iter()
+            .filter(|rule| {
+                !uninstall
+                    && rule.real_ip
+                    && rule.target == "DIRECT"
+                    && matches!(rule.rule_type.as_str(), "DOMAIN" | "DOMAIN-SUFFIX")
+            })
+            .map(|rule| (rule.rule_type.as_str(), rule.value.as_str()))
+            .collect();
         let new_script = if uninstall {
             base_script.clone()
         } else {
-            format!("{base_script}{}", script_wrapper(&desired_routes, &desired_rules))
+            format!(
+                "{base_script}{}",
+                script_wrapper(&desired_routes, &desired_rules, &real_ip_domains)
+            )
         };
 
         let mut config = read_yaml(&config_path)?;
+        let (filters_changed, managed_filters) =
+            update_fake_ip_filters(&mut config, &real_ip_domains, &self.state.managed_fake_ip_filters);
         let mut valid_targets: HashSet<String> = BUILTIN_TARGETS.iter().map(|s| (*s).to_string()).collect();
         for g in yaml_groups(&config) {
             valid_targets.insert(g);
@@ -782,7 +870,7 @@ impl Watcher {
             merged
         };
 
-        let changed = new_routes != original_routes || new_rules != original_rules;
+        let changed = filters_changed || new_routes != original_routes || new_rules != original_rules;
         if !changed && new_script == old_script {
             self.save_state()?;
             return Ok(());
@@ -836,6 +924,7 @@ impl Watcher {
             .filter(|r| !baseline_route_set.contains(r.as_str()))
             .cloned()
             .collect();
+        self.state.managed_fake_ip_filters = managed_filters;
         self.state.managed_rules = if uninstall {
             Vec::new()
         } else {
@@ -845,8 +934,11 @@ impl Watcher {
                 .cloned()
                 .collect()
         };
-        self.save_state()?;
-        atomic_write(&script_path, &new_script)?;
+        if let Err(err) = self.save_state().and_then(|_| atomic_write(&script_path, &new_script)) {
+            self.state = old_state;
+            let _ = self.save_state();
+            return Err(err);
+        }
 
         if changed {
             if let Err(err) = clash_api(

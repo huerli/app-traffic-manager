@@ -6,6 +6,7 @@
 
 - **应用与连接分流**：按进程名称或完整路径指定直连、代理组或具体代理节点，实时查看连接数、流量柱状图与代理链。
 - **域名与 IP/CIDR 分流**：支持 `DOMAIN`、`DOMAIN-SUFFIX`、`IP-CIDR`、`IP-CIDR6`；IPv4 无掩码时末位 `.0` 自动补 `/24`，其他地址补 `/32`；直连 IP/CIDR 自动加入 TUN `route-exclude-address`。
+- **域名配合 TUN 排除**：直连域名可开启「返回真实 IP」，再为实际使用的目标 IPv4/IPv6 地址添加直连规则。域名的解析地址变化后需更新对应的 IP 规则。目标 IP 的其他连接也会走地址排除。Fake-IP 黑名单和规则模式支持自动添加例外。
 - **RustDesk 自动绕过 TUN**：解析 RustDesk 日志与配置中的远端公网 IP，自动维护 TUN 路由排除，流量直接走物理网卡。
 - **WebDAV 规则同步**：支持强 ETag 乐观并发、冲突检测、缺失代理组映射、下载前自动备份与定时自动上传。
 - **系统托盘与无管理员后台服务**：关闭窗口可最小化至托盘；开启后台常驻后通过单二进制 `--service` 模式自启并持续维护规则（Windows 登录启动项 / Linux systemd 用户服务 / macOS LaunchAgent）。
@@ -48,7 +49,7 @@
 - `--doctor`：输出 Clash API 连通性与环境诊断 JSON
 - `--network-check`：在 Windows 输出本机 IP、当前和永久默认路由及主备出口建议 JSON
 - 「网络出口 → 路局路由预设」可编辑网关、目标网段和跃点。在 Windows 点击「一键设置」并确认管理员授权后写入永久路由。其他系统可复制命令。
-- `--uninstall`：移除本工具注入的规则与 TUN 路由排除
+- `--uninstall`：移除本工具注入的规则、TUN 路由排除和 Fake-IP 例外
 
 macOS 安装包使用 ad-hoc 签名，构建流程会验证应用签名。正式签名与公证需要另行配置 Apple Developer ID。
 

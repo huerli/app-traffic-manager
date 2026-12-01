@@ -14,6 +14,8 @@ pub struct RuleItem {
     pub rule_type: String,
     pub value: String,
     pub target: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub real_ip: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -226,6 +228,7 @@ pub fn validate_policies(
             rule_type: rtype.to_string(),
             value: name.to_string(),
             target: target.to_string(),
+            real_ip: false,
         });
     }
 
@@ -282,10 +285,19 @@ pub fn validate_policies(
             if !seen_domains.insert(key) {
                 return Err("同一个域名不能重复添加规则".into());
             }
+            let real_ip = r
+                .get("real_ip")
+                .map(|value| value.as_bool().ok_or("返回真实 IP 开关格式不正确"))
+                .transpose()?
+                .unwrap_or(false);
+            if real_ip && (target != "DIRECT" || !matches!(rtype, "DOMAIN" | "DOMAIN-SUFFIX")) {
+                return Err("仅直连域名规则支持返回真实 IP".into());
+            }
             normalized_domains.push(RuleItem {
                 rule_type: rtype.to_string(),
                 value: normalized,
                 target: target.to_string(),
+                real_ip,
             });
         }
     }
