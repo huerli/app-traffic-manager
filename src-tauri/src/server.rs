@@ -322,6 +322,7 @@ pub fn start_dashboard(
     let service = Arc::new(BackgroundService::new(&data_dir));
     let sync = Arc::new(WebDavSync::new(&data_dir));
     let update_progress: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({ "phase": "idle", "percent": 0 })));
+    let update_cancel = Arc::new(AtomicBool::new(false));
 
     // WebDAV auto-upload background thread
     {
@@ -361,6 +362,7 @@ pub fn start_dashboard(
             let token = token.clone();
             let allowed_hosts = allowed_hosts.clone();
             let update_progress = update_progress.clone();
+            let update_cancel = update_cancel.clone();
             let on_outcome = on_install_outcome.clone();
 
             thread::spawn(move || {
@@ -373,6 +375,7 @@ pub fn start_dashboard(
                     &token,
                     &allowed_hosts,
                     &update_progress,
+                    &update_cancel,
                     on_outcome.as_deref(),
                 );
             });
@@ -395,6 +398,7 @@ fn handle_request(
     token: &str,
     allowed_hosts: &[String; 2],
     update_progress: &Arc<Mutex<Value>>,
+    update_cancel: &Arc<AtomicBool>,
     on_outcome: Option<&(dyn Fn(InstallOutcome) + Send + Sync)>,
 ) {
     let host = header_value(&req, "Host").unwrap_or("").to_string();
@@ -445,6 +449,24 @@ fn handle_request(
                 Some(token),
             );
         }
+        (&Method::Get, "/toolbox-updater-dialog.css") => {
+            reply_bytes(
+                req,
+                200,
+                toolbox_updater::UPDATER_DIALOG_CSS.as_bytes().to_vec(),
+                "text/css; charset=utf-8",
+                None,
+            );
+        }
+        (&Method::Get, "/toolbox-updater-dialog.js") => {
+            reply_bytes(
+                req,
+                200,
+                toolbox_updater::UPDATER_DIALOG_JS.as_bytes().to_vec(),
+                "application/javascript; charset=utf-8",
+                None,
+            );
+        }
         (&Method::Get, "/health") => {
             reply_json(
                 req,
@@ -480,7 +502,14 @@ fn handle_request(
             }
         }
         (&Method::Get, "/api/update/check") => {
-            match toolbox_updater::check_update(&UPDATER_CONFIG, VERSION, &|| Ok(())) {
+            update_cancel.store(false, Ordering::Relaxed);
+            match toolbox_updater::check_update(&UPDATER_CONFIG, VERSION, &|| {
+                if update_cancel.load(Ordering::Relaxed) {
+                    Err("已取消下载。".into())
+                } else {
+                    Ok(())
+                }
+            }) {
                 Ok(data) => reply_json(req, 200, &data),
                 Err(err) => reply_json(req, 502, &json!({"error": err})),
             }
@@ -565,6 +594,10 @@ fn handle_request(
                         Err(err) => reply_json(req, 400, &json!({"error": err.message()})),
                     }
                 }
+                "/api/update/cancel" => {
+                    update_cancel.store(true, Ordering::Relaxed);
+                    reply_json(req, 200, &json!({"ok": true}));
+                }
                 "/api/update/download" => {
                     let Some(ver) = data.get("version").and_then(Value::as_str) else {
                         reply_json(req, 400, &json!({"error": "下载更新必须指定版本号"}));
@@ -572,11 +605,21 @@ fn handle_request(
                     };
                     let update_root = data_dir.join("updates");
                     let prog_ref = update_progress.clone();
+                    update_cancel.store(false, Ordering::Relaxed);
+                    if let Ok(mut g) = prog_ref.lock() {
+                        *g = json!({ "phase": "metadata", "percent": 0 });
+                    }
                     match toolbox_updater::download_update(
                         &UPDATER_CONFIG,
                         &update_root,
                         ver,
-                        &|| Ok(()),
+                        &|| {
+                            if update_cancel.load(Ordering::Relaxed) {
+                                Err("已取消下载。".into())
+                            } else {
+                                Ok(())
+                            }
+                        },
                         &|p| {
                             if let Ok(mut g) = prog_ref.lock() {
                                 *g = p;
