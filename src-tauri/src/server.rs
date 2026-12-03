@@ -128,6 +128,74 @@ fn encode_url_segment(s: &str) -> String {
     out
 }
 
+fn aggregate_connections(connections: &[Value]) -> Vec<Value> {
+    #[derive(Default)]
+    struct Traffic<'a> {
+        connections: u64,
+        direct_connections: u64,
+        proxy_connections: u64,
+        upload: u64,
+        download: u64,
+        chains: Vec<&'a str>,
+        seen_chains: HashSet<&'a str>,
+        destinations: Vec<&'a str>,
+    }
+
+    let mut grouped = BTreeMap::<(&str, &str), Traffic>::new();
+    for item in connections {
+        let Some(meta) = item.get("metadata") else {
+            continue;
+        };
+        let process = meta["process"].as_str().unwrap_or("");
+        let path = meta["processPath"].as_str().unwrap_or("");
+        let traffic = grouped.entry((process, path)).or_default();
+        traffic.connections += 1;
+        traffic.upload += item["upload"].as_u64().unwrap_or(0);
+        traffic.download += item["download"].as_u64().unwrap_or(0);
+        if let Some(chains) = item["chains"].as_array() {
+            match chains.first().and_then(Value::as_str) {
+                Some("DIRECT" | "COMPATIBLE") => traffic.direct_connections += 1,
+                Some(_) => traffic.proxy_connections += 1,
+                None => {}
+            }
+            for chain in chains.iter().filter_map(Value::as_str) {
+                if traffic.seen_chains.insert(chain) {
+                    traffic.chains.push(chain);
+                }
+            }
+        }
+        if traffic.destinations.len() < 4 {
+            let destination = meta["host"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| meta["destinationIP"].as_str().filter(|s| !s.is_empty()));
+            if let Some(host) = destination {
+                if !traffic.destinations.contains(&host) {
+                    traffic.destinations.push(host);
+                }
+            }
+        }
+    }
+
+    let mut apps: Vec<_> = grouped.into_iter().collect();
+    apps.sort_by_key(|(_, traffic)| std::cmp::Reverse(traffic.connections));
+    apps.into_iter()
+        .map(|((process, path), traffic)| {
+            json!({
+                "process": process,
+                "path": path,
+                "connections": traffic.connections,
+                "direct_connections": traffic.direct_connections,
+                "proxy_connections": traffic.proxy_connections,
+                "upload": traffic.upload,
+                "download": traffic.download,
+                "chains": traffic.chains,
+                "destinations": traffic.destinations,
+            })
+        })
+        .collect()
+}
+
 pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
     let config = read_yaml(&w.clash.join("clash-verge.yaml"))?;
     let groups = yaml_groups(&config);
@@ -150,9 +218,8 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
     stale.sort();
 
     let mut error = w.last_error.clone();
-    let mut connections: Vec<Value> = Vec::new();
     let mut mode = yaml_str(&config, "mode").unwrap_or("rule").to_string();
-    let connected = match clash_api(
+    let snapshot = clash_api(
         &config,
         &w.clash,
         "GET",
@@ -160,11 +227,7 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
         None,
         w.settings.controller.as_deref(),
     )
-    .and_then(|resp| {
-        let conns = resp
-            .and_then(|v| v.get("connections").cloned())
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
+    .and_then(|response| {
         let live = clash_api(
             &config,
             &w.clash,
@@ -173,96 +236,24 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
             None,
             w.settings.controller.as_deref(),
         )?;
-        Ok((conns, live))
-    }) {
-        Ok((conns, live)) => {
-            connections = conns;
-            if let Some(m) = live.as_ref().and_then(|v| v.get("mode")).and_then(Value::as_str) {
-                mode = m.to_string();
-            }
-            true
+        if let Some(live_mode) = live.as_ref().and_then(|v| v["mode"].as_str()) {
+            mode = live_mode.to_string();
         }
-        Err(e) => {
-            error = Some(e);
-            false
+        let connections = response
+            .as_ref()
+            .and_then(|value| value["connections"].as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        Ok((connections.len(), aggregate_connections(connections)))
+    });
+    let connected = snapshot.is_ok();
+    let (total_connections, apps) = match snapshot {
+        Ok(snapshot) => snapshot,
+        Err(err) => {
+            error = Some(err);
+            (0, Vec::new())
         }
     };
-
-    #[derive(Default)]
-    struct AppRow {
-        process: String,
-        path: String,
-        connections: u64,
-        direct_connections: u64,
-        proxy_connections: u64,
-        upload: u64,
-        download: u64,
-        chains: Vec<String>,
-        destinations: Vec<String>,
-    }
-
-    let mut grouped: BTreeMap<(String, String), AppRow> = BTreeMap::new();
-    for item in &connections {
-        let Some(meta) = item.get("metadata") else {
-            continue;
-        };
-        let process = meta["process"].as_str().unwrap_or("").to_string();
-        let path = meta["processPath"].as_str().unwrap_or("").to_string();
-        let entry = grouped.entry((process.clone(), path.clone())).or_insert_with(|| AppRow {
-            process,
-            path,
-            ..Default::default()
-        });
-        entry.connections += 1;
-        entry.upload += item["upload"].as_u64().unwrap_or(0);
-        entry.download += item["download"].as_u64().unwrap_or(0);
-        if let Some(chains) = item["chains"].as_array() {
-            match chains.first().and_then(Value::as_str) {
-                Some("DIRECT" | "COMPATIBLE") => entry.direct_connections += 1,
-                Some(_) => entry.proxy_connections += 1,
-                None => {}
-            }
-            for ch in chains {
-                if let Some(s) = ch.as_str() {
-                    if !entry.chains.iter().any(|x| x == s) {
-                        entry.chains.push(s.to_string());
-                    }
-                }
-            }
-        }
-        let host = meta["host"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| meta["destinationIP"].as_str().filter(|s| !s.is_empty()));
-        if let Some(h) = host {
-            if entry.destinations.len() < 4 && !entry.destinations.iter().any(|x| x == h) {
-                entry.destinations.push(h.to_string());
-            }
-        }
-    }
-
-    let mut apps: Vec<Value> = grouped
-        .into_values()
-        .map(|r| {
-            json!({
-                "process": r.process,
-                "path": r.path,
-                "connections": r.connections,
-                "direct_connections": r.direct_connections,
-                "proxy_connections": r.proxy_connections,
-                "upload": r.upload,
-                "download": r.download,
-                "chains": r.chains,
-                "destinations": r.destinations,
-            })
-        })
-        .collect();
-    apps.sort_by(|a, b| {
-        b["connections"]
-            .as_u64()
-            .unwrap_or(0)
-            .cmp(&a["connections"].as_u64().unwrap_or(0))
-    });
 
     let icons = application_icons(&apps, &w.policies);
     let peers: Vec<Value> = w
@@ -289,7 +280,7 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
         "fake_ip_whitelist": config.get("dns").and_then(|v| v.as_mapping())
             .is_some_and(|dns| yaml_str(dns, "enhanced-mode") == Some("fake-ip")
                 && yaml_str(dns, "fake-ip-filter-mode") == Some("whitelist")),
-        "total_connections": connections.len(),
+        "total_connections": total_connections,
         "platform": platform_name(),
         "version": VERSION,
         "process_mode": yaml_str(&config, "find-process-mode").unwrap_or("strict"),
@@ -499,8 +490,8 @@ fn handle_request(
             reply_json(req, 200, &sync.public_json());
         }
         (&Method::Get, "/api/state") => {
-            let w = watcher.lock().unwrap();
-            match build_snapshot(&w) {
+            let snapshot = build_snapshot(&watcher.lock().unwrap());
+            match snapshot {
                 Ok(data) => reply_json(req, 200, &data),
                 Err(_) => reply_json(req, 503, &json!({"error": "读取 Clash 状态失败，请检查后台日志"})),
             }
