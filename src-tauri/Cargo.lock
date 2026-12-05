@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "flow-traffic-manager"
-version = "3.0.10"
+version = "3.0.11"
 dependencies = [
  "base64 0.22.1",
  "chrono",
