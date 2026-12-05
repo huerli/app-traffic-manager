@@ -182,6 +182,40 @@ pub fn apply(data: &Path, body: &Value) -> Result<(), String> {
     apply_windows(&config, body["vpdn_only"].as_bool().unwrap_or(false))
 }
 
+pub fn prefer_exit(_body: &Value) -> Result<(), String> {
+    #[cfg(not(windows))]
+    return Err("设置默认出口当前仅支持 Windows。".into());
+
+    #[cfg(windows)]
+    {
+        let _guard = ROUTE_WRITE
+            .try_lock()
+            .map_err(|_| "正在处理路由设置，请稍后再试。")?;
+        let family = _body["family"]
+            .as_str()
+            .filter(|family| matches!(*family, "IPv4" | "IPv6"))
+            .ok_or("地址族无效。")?;
+        let index = _body["interface_index"]
+            .as_u64()
+            .and_then(|index| u32::try_from(index).ok())
+            .filter(|index| *index != 0)
+            .ok_or("网卡编号无效。")?;
+        let name = _body["interface_name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty() && name.len() <= 1024)
+            .ok_or("网卡名称无效。")?;
+        let request = json!({"family": family, "interface_index": index, "interface_name": name});
+        match run_windows_route_script(&request, include_str!("prefer-exit.ps1"))? {
+            Some(0) => Ok(()),
+            Some(2) => Err("该网卡已断开或默认路由已变更，请重新检查网络出口。".into()),
+            Some(4) => Err("未能设为首选，已恢复本次更改的网卡跃点。".into()),
+            Some(5) => Err("未能设为首选，部分跃点未能恢复，请重新检查网络出口。".into()),
+            Some(1223) => Err("已取消管理员授权。".into()),
+            _ => Err("无法完成默认出口设置。".into()),
+        }
+    }
+}
+
 #[cfg(not(windows))]
 fn apply_windows(_config: &RouteConfig, _vpdn_only: bool) -> Result<(), String> {
     Err("一键设置当前仅支持 Windows。".into())
@@ -189,15 +223,31 @@ fn apply_windows(_config: &RouteConfig, _vpdn_only: bool) -> Result<(), String> 
 
 #[cfg(windows)]
 fn apply_windows(config: &RouteConfig, vpdn_only: bool) -> Result<(), String> {
+    let request = json!({"config": config, "vpdn_only": vpdn_only});
+    let script = concat!(
+        "$config = $request.config\n$vpdnOnly = $request.vpdn_only\n",
+        include_str!("apply-routes.ps1"),
+    );
+    match run_windows_route_script(&request, script)? {
+        Some(0) => Ok(()),
+        Some(2) => Err("网关不在已连接网卡的直连网段内。".into()),
+        Some(3) => Err("已有目标网段的冲突路由，或只存在于一个路由表中。请先核对系统路由。".into()),
+        Some(4) => Err("写入网络设置失败，已回滚本次改动。".into()),
+        Some(5) => Err("写入网络设置失败，部分改动未能回滚。请重新检查网络出口。".into()),
+        Some(6) => Err("无法设为 VPDN 专网出口。请确认网关使用 RNDIS 网卡、另一张网卡有 IPv4 默认路由，且 VPDN 网卡没有手动设置的默认路由。".into()),
+        Some(1223) => Err("已取消管理员授权。".into()),
+        _ => Err("无法完成管理员路由设置。".into()),
+    }
+}
+
+#[cfg(windows)]
+fn run_windows_route_script(input: &Value, script: &str) -> Result<Option<i32>, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::{os::windows::process::CommandExt, process::Command};
 
-    let input = serde_json::to_string(config).map_err(|error| error.to_string())?;
-    let input = STANDARD.encode(input);
-    let vpdn_only = if vpdn_only { "$true" } else { "$false" };
+    let input = STANDARD.encode(serde_json::to_vec(input).map_err(|error| error.to_string())?);
     let script = format!(
-        "$config = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{input}')) | ConvertFrom-Json\n$vpdnOnly = {vpdn_only}\n{}",
-        include_str!("apply-routes.ps1")
+        "$request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{input}')) | ConvertFrom-Json\n{script}",
     );
     let encoded = STANDARD.encode(
         script
@@ -213,16 +263,7 @@ fn apply_windows(config: &RouteConfig, vpdn_only: bool) -> Result<(), String> {
         .creation_flags(0x0800_0000)
         .status()
         .map_err(|error| format!("无法启动路由设置：{error}"))?;
-    match result.code() {
-        Some(0) => Ok(()),
-        Some(2) => Err("网关不在已连接网卡的直连网段内。".into()),
-        Some(3) => Err("已有目标网段的冲突路由，或只存在于一个路由表中。请先核对系统路由。".into()),
-        Some(4) => Err("写入网络设置失败，已回滚本次改动。".into()),
-        Some(5) => Err("写入网络设置失败，部分改动未能回滚。请重新检查网络出口。".into()),
-        Some(6) => Err("无法设为 VPDN 专网出口。请确认网关使用 RNDIS 网卡、另一张网卡有 IPv4 默认路由，且 VPDN 网卡没有手动设置的默认路由。".into()),
-        Some(1223) => Err("已取消管理员授权。".into()),
-        _ => Err("无法完成管理员路由设置。".into()),
-    }
+    Ok(result.code())
 }
 
 pub fn report(data: &Path) -> Result<Value, String> {

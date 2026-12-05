@@ -545,11 +545,11 @@ fn handle_request(
             }
 
             match path {
-                "/api/network/preset" | "/api/network/apply" => {
-                    let result = if path == "/api/network/preset" {
-                        crate::network::save(data_dir, &data)
-                    } else {
-                        crate::network::apply(data_dir, &data)
+                "/api/network/preset" | "/api/network/apply" | "/api/network/prefer-exit" => {
+                    let result = match path {
+                        "/api/network/preset" => crate::network::save(data_dir, &data),
+                        "/api/network/prefer-exit" => crate::network::prefer_exit(&data),
+                        _ => crate::network::apply(data_dir, &data),
                     };
                     match result {
                         Ok(()) => reply_json(req, 200, &json!({"ok": true})),

@@ -42,6 +42,10 @@ dialog.tbu-dialog{--tbu-bg:var(--white);--tbu-surface:#f7f9fb;--tbu-surface-alt:
 .network-exit:last-child{padding-bottom:0}
 .network-exit-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:5px}
 .network-exit-heading strong{font-size:15px;overflow-wrap:anywhere}
+.network-exit-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.network-exit-actions .secondary{padding:4px 8px;font-size:12px;color:#096d63}
+.network-exit-status{margin:0 0 8px;font-size:12px;color:#096d63}
+.network-exit-status.error{color:#a52c24}
 .network-role{font-size:12px;color:#526374}
 .network-role.primary-exit{font-weight:700;color:#096d63}
 .network-exit dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 12px;margin:0;font-size:13px;align-items:baseline}
@@ -172,6 +176,17 @@ const pageScrollPositions=new Map();
 function routePage(){const hash=location.hash.slice(1);const nextPage=Object.prototype.hasOwnProperty.call(pages,hash)?hash:'applications';if(nextPage===currentPage)return;if(currentPage)pageScrollPositions.set(currentPage,[window.scrollX,window.scrollY]);currentPage=nextPage;const page=pages[currentPage];document.querySelectorAll('[data-page]').forEach(el=>el.hidden=el.dataset.page!==currentPage);document.querySelectorAll('.sidebar .nav').forEach(link=>{const active=link.getAttribute('href')==='#'+currentPage;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});$('pageCrumb').textContent=page.name;$('pageTitle').textContent=page.title;$('pageSubtitle').textContent=page.subtitle;$('pageSelect').value=currentPage;$('addBtn').hidden=currentPage!=='applications';document.title=page.name+' · Flow'+(state?.version?' '+state.version:'');window.scrollTo(...(pageScrollPositions.get(currentPage)||[0,0]));if(currentPage==='network')void loadNetwork()}
 let networkPlans=null;
 let routePresets=[];
+let exitApplying=false;
+const exitStatus=new Map();
+
+function showExitStatus(family){
+  const status=$('exitStatus'+family);
+  if(!status)return;
+  const result=exitStatus.get(family);
+  status.textContent=result?.message||'';
+  status.classList.toggle('error',Boolean(result?.error));
+  status.hidden=!result;
+}
 let routeApplyAvailable=false,routeApplying=false,editedRouteId=null;
 const selectedRoutePreset=()=>routePresets[Number($('routePresetSelect').value)];
 function setRouteStatus(message){
@@ -277,15 +292,32 @@ async function loadNetwork(){
     routeApplyAvailable=Boolean(report.can_apply);
     loadRoutePresets(report.presets||[]);
     const rows=(items,colspan)=>items.join('')||`<tr><td colspan="${colspan}" class="muted">无</td></tr>`;
-    const describe=(exit,role,primary)=>`<div class="network-exit"><div class="network-exit-heading">
-      <strong>${esc(exit.interface_name)} <span class="network-role">#${esc(exit.interface_index)}</span></strong>
-      <span class="network-role${primary?' primary-exit':''}">${role}</span></div>
-      <dl><dt>网关</dt><dd class="network-value">${esc(exit.gateway)}</dd>
-      <dt>有效跃点</dt><dd class="network-value">${esc(exit.effective_metric)}</dd>
-      <dt>本机 IP</dt><dd class="network-value network-ip-list">${exit.source_addresses.map(ip=>`<code>${esc(ip)}</code>`).join('')}</dd></dl></div>`;
-    $('networkPlans').innerHTML=report.exit_plans.map(plan=>`<section class="network-lane"><h3>${esc(plan.family)}</h3>
-      ${plan.primary.length?plan.primary.map(exit=>describe(exit,plan.primary.length>1?'并列首选':'首选',true)).join(''):'<p class="network-quiet">无可用默认出口</p>'}
-      ${plan.backup.map(exit=>describe(exit,'备选',false)).join('')}</section>`).join('');
+    $('networkPlans').innerHTML=report.exit_plans.map(plan=>{
+      const byInterface=new Map();
+      for(const exit of [...plan.primary,...plan.backup]){
+        const index=exit.interface_index;
+        if(!byInterface.has(index))byInterface.set(index,[]);
+        byInterface.get(index).push(exit);
+      }
+      const primary=new Set(plan.primary.map(exit=>exit.interface_index));
+      const exits=[...byInterface.values()].map(group=>{
+        const [exit]=group;
+        const isPrimary=primary.has(exit.interface_index);
+        const role=isPrimary?(primary.size>1?'并列首选':'首选'):'备选';
+        const canPrefer=report.can_apply&&byInterface.size>1&&(!isPrimary||primary.size>1);
+        return `<div class="network-exit"><div class="network-exit-heading">
+          <strong>${esc(exit.interface_name)} <span class="network-role">#${esc(exit.interface_index)}</span></strong>
+          <div class="network-exit-actions"><span class="network-role${isPrimary?' primary-exit':''}">${role}</span>
+          ${canPrefer?`<button type="button" class="secondary" data-prefer-family="${esc(plan.family)}" data-interface-index="${esc(exit.interface_index)}" aria-label="将 ${esc(exit.interface_name)} 设为 ${esc(plan.family)} 首选出口">设为首选</button>`:''}</div></div>
+          <dl><dt>网关</dt><dd class="network-value network-ip-list">${group.map(route=>`<code>${esc(route.gateway)}</code>`).join('')}</dd>
+          <dt>有效跃点</dt><dd class="network-value">${esc(exit.effective_metric)}</dd>
+          <dt>本机 IP</dt><dd class="network-value network-ip-list">${exit.source_addresses.map(ip=>`<code>${esc(ip)}</code>`).join('')}</dd></dl></div>`;
+      }).join('');
+      return `<section class="network-lane"><h3>${esc(plan.family)}</h3>
+        <p class="network-exit-status" id="exitStatus${esc(plan.family)}" role="status" hidden></p>
+        ${exits||'<p class="network-quiet">无可用默认出口</p>'}</section>`;
+    }).join('');
+    for(const plan of report.exit_plans)showExitStatus(plan.family);
     $('networkPlans').hidden=Boolean(report.inspection_error);
     const routes=[...report.active_routes.map(route=>['生效',route]),...report.persistent_routes.map(route=>['永久',route])];
     $('networkRoutes').innerHTML=rows(routes.map(([label,route])=>`<tr><td>${label}</td><td>${esc(route.family)}</td><td>${esc(route.interface_name)} #${esc(route.interface_index)}</td><td>${esc(route.gateway)}</td><td>${esc(route.route_metric)}</td><td>${esc(route.interface_metric??'—')}</td><td>${esc(route.effective_metric??'—')}</td></tr>`),7);
@@ -298,7 +330,32 @@ async function loadNetwork(){
     $('networkStatus').textContent=error.message;
   }finally{$('networkRefresh').disabled=false}
 }
-$('networkRefresh').onclick=loadNetwork;
+$('networkPlans').onclick=async event=>{
+  const button=event.target.closest('button[data-prefer-family]');
+  if(!button||exitApplying||routeApplying||!networkPlans)return;
+  const family=button.dataset.preferFamily;
+  const index=Number(button.dataset.interfaceIndex);
+  const plan=networkPlans.find(item=>item.family===family);
+  if(!plan)return;
+  const exit=[...plan.primary,...plan.backup].find(item=>item.interface_index===index);
+  if(!exit||!window.confirm(`将 ${exit.interface_name} 设为 ${family} 首选出口？\n\nFlow 会调整 Windows 网卡跃点，可能短暂影响网络。需要管理员授权。`))return;
+  exitApplying=true;
+  $('networkRefresh').disabled=true;
+  $('networkPlans').querySelectorAll('button').forEach(item=>item.disabled=true);
+  exitStatus.set(family,{message:'切换中，请确认 Windows 管理员授权。'});
+  showExitStatus(family);
+  try{
+    await request('/api/network/prefer-exit',{family,interface_index:index,interface_name:exit.interface_name});
+    exitStatus.set(family,{message:`${exit.interface_name} 已设为 ${family} 首选出口。`});
+  }catch(error){
+    exitStatus.set(family,{message:error.message,error:true});
+  }finally{
+    exitApplying=false;
+    $('networkRefresh').disabled=false;
+    await loadNetwork();
+  }
+};
+$('networkRefresh').onclick=()=>{exitStatus.clear();loadNetwork()};
 $('copyNetworkPlan').onclick=async()=>{
   if(!networkPlans)return;
   try{await navigator.clipboard.writeText(JSON.stringify(networkPlans,null,2));toast('已复制出口配置。')}
