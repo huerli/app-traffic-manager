@@ -887,7 +887,14 @@ impl Watcher {
             .filter(|r| !previous_routes.contains(r.as_str()))
             .cloned()
             .collect();
-        let mut new_routes = baseline_routes.clone();
+        let desired_route_set: HashSet<&str> = desired_routes.iter().map(String::as_str).collect();
+        let mut new_routes: Vec<String> = original_routes
+            .iter()
+            .filter(|r| {
+                !previous_routes.contains(r.as_str()) || desired_route_set.contains(r.as_str())
+            })
+            .cloned()
+            .collect();
         for r in &desired_routes {
             if !new_routes.contains(r) {
                 new_routes.push(r.clone());

@@ -17,10 +17,33 @@ enum RecordType {
 type Query = (String, RecordType);
 type Answer = Result<(Vec<IpAddr>, Duration), String>;
 
+const DNS_RETRY_INTERVAL: Duration = Duration::from_secs(15);
+const ROUTE_EXPIRY_GRACE: Duration = Duration::from_secs(120);
+
 struct CachedAnswer {
-    ips: Vec<IpAddr>,
+    ips: BTreeMap<IpAddr, Instant>,
     refresh_at: Instant,
-    expires_at: Instant,
+}
+
+impl CachedAnswer {
+    fn record(&mut self, now: Instant, result: Answer) {
+        self.ips.retain(|_, expires_at| *expires_at > now);
+        match result {
+            Ok((ips, ttl)) if !ips.is_empty() => {
+                // DNS servers can rotate addresses or omit them in a single reply.
+                // Keep each address through its own TTL and a bounded grace period.
+                let expires_at = now + ttl + ROUTE_EXPIRY_GRACE;
+                for ip in ips {
+                    self.ips
+                        .entry(ip)
+                        .and_modify(|until| *until = (*until).max(expires_at))
+                        .or_insert(expires_at);
+                }
+                self.refresh_at = now + (ttl / 2).min(Duration::from_secs(300));
+            }
+            _ => self.refresh_at = now + DNS_RETRY_INTERVAL,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -52,18 +75,13 @@ impl DomainRoutes {
                 if domains.contains(&key.0) {
                     let now = Instant::now();
                     let entry = self.cache.entry(key.clone()).or_insert(CachedAnswer {
-                        ips: Vec::new(),
+                        ips: BTreeMap::new(),
                         refresh_at: now,
-                        expires_at: now,
                     });
-                    match result {
-                        Ok(Ok((ips, ttl))) => {
-                            entry.ips = ips;
-                            entry.refresh_at = now + (ttl / 2).min(Duration::from_secs(300));
-                            entry.expires_at = now + ttl;
-                        }
-                        _ => entry.refresh_at = now + Duration::from_secs(15),
-                    }
+                    entry.record(
+                        now,
+                        result.unwrap_or_else(|_| Err("DNS 查询线程异常退出".into())),
+                    );
                 }
                 queried.insert(key);
             }
@@ -126,18 +144,17 @@ impl DomainRoutes {
             .map(|name| (name.clone(), Vec::new()))
             .collect();
         for ((name, _), answer) in &self.cache {
-            if answer.expires_at <= now {
-                continue;
-            }
             let Some(routes) = resolved.get_mut(name) else {
                 continue;
             };
-            for ip in &answer.ips {
-                if ranges.iter().any(|(network, prefix, ipv6)| {
-                    *ipv6 == ip.is_ipv6()
-                        && normalize_cidr(&format!("{ip}/{prefix}"), *ipv6)
-                            .is_ok_and(|cidr| &cidr == network)
-                }) {
+            for (ip, expires_at) in &answer.ips {
+                if *expires_at <= now
+                    || ranges.iter().any(|(network, prefix, ipv6)| {
+                        *ipv6 == ip.is_ipv6()
+                            && normalize_cidr(&format!("{ip}/{prefix}"), *ipv6)
+                                .is_ok_and(|cidr| &cidr == network)
+                    })
+                {
                     continue;
                 }
                 routes.push(format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }));
