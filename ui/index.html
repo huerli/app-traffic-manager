@@ -23,6 +23,13 @@
 .service-label{font-weight:600;color:var(--ink);cursor:pointer}.status-message{overflow-wrap:anywhere}
 .switch{flex:none}.switch input:disabled+.slider{cursor:default;opacity:.55}
 .toast{bottom:62px}
+.resolved-routes{
+  max-inline-size:72ch;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  line-height:1.6;
+}
+.resolved-routes span{display:inline-block;max-inline-size:100%}
 @media(max-width:1150px){.shell{--sidebar-width:180px}}
 @media (821px <= width <= 970px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (680px <= width <= 820px){.stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
@@ -433,7 +440,9 @@ function renderDomains(){
  const tr=document.createElement('tr');
  const canUseRealIp=rule.target==='DIRECT'&&rule.type.startsWith('DOMAIN');
  const resolvedRoutes=rule.auto_bypass?(state.domain_routes?.[rule.value]||[]):[];
- const routeStatus=rule.auto_bypass?`<div class="small" title="${esc(resolvedRoutes.join('、'))}">${esc(resolvedRoutes.join('、')||(state.fake_ip_whitelist?'当前 DNS 模式不支持自动排除':'暂无已应用地址'))}</div>`:'';
+ const routeItems=resolvedRoutes.map((route,index)=>
+   `<span>${esc(route)}${index+1<resolvedRoutes.length?'、':''}</span>`).join('<wbr>');
+ const routeStatus=rule.auto_bypass?`<div class="small resolved-routes" title="${esc(resolvedRoutes.join('、'))}">${routeItems||(state.fake_ip_whitelist?'当前 DNS 模式不支持自动排除':'暂无已应用地址')}</div>`:'';
  const dnsOptions=canUseRealIp?`<label class="check"><input type="checkbox" data-dns-option="real_ip" aria-label="${esc(rule.value)} 返回真实 IP" ${rule.real_ip?'checked':''}> 返回真实 IP</label><label class="check"><input type="checkbox" data-dns-option="auto_bypass" aria-label="${esc(rule.value)} 自动绕过 TUN" ${rule.auto_bypass?'checked':''}> 自动绕过 TUN</label>`:'';
  tr.innerHTML=`<td>${esc(rule.value)}${routeStatus}</td><td>${rule.type==='DOMAIN'?'仅此域名':rule.type==='DOMAIN-SUFFIX'?'含子域名':rule.type==='IP-CIDR'?'IPv4 / CIDR':'IPv6 / CIDR'}</td><td><select class="policy-select" aria-label="${esc(rule.value)} 策略"></select>${dnsOptions}</td><td><button class="textbtn" type="button">移除</button></td>`;
  const select=tr.querySelector('select');
