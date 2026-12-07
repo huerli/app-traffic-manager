@@ -635,11 +635,27 @@ fn handle_request(
                         return;
                     };
                     let update_root = data_dir.join("updates");
-                    match toolbox_updater::verify_and_launch_update(
+                    let verified = match toolbox_updater::verify_downloaded(
                         &UPDATER_CONFIG,
                         &update_root,
                         ver,
                         &PathBuf::from(installer_path),
+                        &|| Ok(()),
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            reply_json(req, 400, &json!({"error": e}));
+                            return;
+                        }
+                    };
+                    let Some(verified_path) = verified["installer_path"].as_str() else {
+                        reply_json(req, 400, &json!({"error": "更新安装包路径无效"}));
+                        return;
+                    };
+                    crate::background_service::stop_other_background_services();
+                    match toolbox_updater::launch_installer(
+                        &UPDATER_CONFIG,
+                        &PathBuf::from(verified_path),
                     ) {
                         Ok(outcome) => {
                             reply_json(req, 200, &json!({"ok": true}));

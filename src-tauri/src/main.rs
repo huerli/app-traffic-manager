@@ -224,16 +224,39 @@ fn run_headless_service(data: &Path, parent_pid: u32) -> Result<(), String> {
     if parent_pid == 0 && !manager.enabled() && !manager.has_sessions() {
         return Ok(());
     }
-    let (_url, handle_opt, stop, _lock) = start_in_process_backend(data, None)?;
+    let install_exit = Arc::new(AtomicBool::new(false));
+    let data_for_install = data.to_path_buf();
+    let install_exit_cb = install_exit.clone();
+    let on_install: Arc<dyn Fn(InstallOutcome) + Send + Sync> = Arc::new(move |outcome| {
+        let signal_name = match outcome {
+            InstallOutcome::RestartApp => "update-restart",
+            InstallOutcome::ExitApp => "update-exit",
+        };
+        let _ = fs::File::create(data_for_install.join(signal_name));
+        thread::sleep(Duration::from_millis(250));
+        install_exit_cb.store(true, Ordering::SeqCst);
+    });
+    let (_url, handle_opt, stop, _lock) = start_in_process_backend(data, Some(on_install))?;
     let Some(handle) = handle_opt else {
         return Ok(());
     };
+    let mut idle_ticks: u8 = 0;
     loop {
-        thread::sleep(Duration::from_secs(1));
-        if !manager.enabled() && !parent_alive(parent_pid) && !manager.has_sessions() {
+        thread::sleep(Duration::from_millis(200));
+        if install_exit.load(Ordering::SeqCst) {
             stop.store(true, Ordering::SeqCst);
             handle.shutdown();
+            background_service::stop_self_service_manager();
             return Ok(());
+        }
+        idle_ticks = idle_ticks.wrapping_add(1);
+        if idle_ticks >= 5 {
+            idle_ticks = 0;
+            if !manager.enabled() && !parent_alive(parent_pid) && !manager.has_sessions() {
+                stop.store(true, Ordering::SeqCst);
+                handle.shutdown();
+                return Ok(());
+            }
         }
     }
 }
@@ -339,6 +362,13 @@ fn run_desktop(data: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let data_for_close = data.to_path_buf();
     let data_for_setup = data.to_path_buf();
     let data_for_exit = data.to_path_buf();
+    let update_exit_signal = data.join("update-exit");
+    let update_restart_signal = data.join("update-restart");
+    let _ = fs::remove_file(&update_exit_signal);
+    let _ = fs::remove_file(&update_restart_signal);
+    let skip_service_on_exit = Arc::new(AtomicBool::new(false));
+    let skip_service_for_signals = skip_service_on_exit.clone();
+    let skip_service_for_install = skip_service_on_exit.clone();
 
     toolbox_updater::ensure_linux_desktop_icon(
         "flow-traffic-manager",
@@ -402,6 +432,16 @@ fn run_desktop(data: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if fs::remove_file(&activate).is_ok() {
                     show_main_window(&window_handle);
                 }
+                if fs::remove_file(&update_exit_signal).is_ok() {
+                    skip_service_for_signals.store(true, Ordering::SeqCst);
+                    window_handle.exit(0);
+                    break;
+                }
+                if fs::remove_file(&update_restart_signal).is_ok() {
+                    skip_service_for_signals.store(true, Ordering::SeqCst);
+                    window_handle.request_restart();
+                    break;
+                }
                 thread::sleep(Duration::from_millis(250));
             });
 
@@ -410,6 +450,7 @@ fn run_desktop(data: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 let app_for_install = handle.clone();
                 let on_install: Arc<dyn Fn(InstallOutcome) + Send + Sync> =
                     Arc::new(move |outcome| {
+                        skip_service_for_install.store(true, Ordering::SeqCst);
                         thread::sleep(Duration::from_millis(200));
                         match outcome {
                             InstallOutcome::RestartApp => app_for_install.request_restart(),
@@ -452,21 +493,23 @@ fn run_desktop(data: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 dash.shutdown();
             }
             let _ = st.watcher_lock.lock().unwrap().take();
-            let manager = BackgroundService::new(&data_for_exit);
-            if manager.enabled() {
-                if let Ok(cmd) = background_service::service_command(&data_for_exit) {
-                    if let Some((exe, args)) = cmd.split_first() {
-                        let mut c = std::process::Command::new(exe);
-                        c.args(args)
-                            .stdin(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null());
-                        #[cfg(windows)]
-                        {
-                            use std::os::windows::process::CommandExt;
-                            c.creation_flags(0x08000000 | 0x00000008);
+            if !skip_service_on_exit.load(Ordering::SeqCst) {
+                let manager = BackgroundService::new(&data_for_exit);
+                if manager.enabled() {
+                    if let Ok(cmd) = background_service::service_command(&data_for_exit) {
+                        if let Some((exe, args)) = cmd.split_first() {
+                            let mut c = std::process::Command::new(exe);
+                            c.args(args)
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null());
+                            #[cfg(windows)]
+                            {
+                                use std::os::windows::process::CommandExt;
+                                c.creation_flags(0x08000000 | 0x00000008);
+                            }
+                            let _ = c.spawn();
                         }
-                        let _ = c.spawn();
                     }
                 }
             }

@@ -15,6 +15,190 @@ const UNIT: &str = "rustdesk-clash-bypass.service";
 #[cfg(target_os = "macos")]
 const LABEL: &str = "local.flow.traffic-manager";
 
+/// Stop any other running Flow background service instances before installing an update.
+/// Never terminates the current process so an active `/api/update/install` handler can finish
+/// responding before exiting cleanly.
+pub fn stop_other_background_services() {
+    let my_pid = std::process::id();
+
+    #[cfg(target_os = "linux")]
+    {
+        let main_pid = Command::new("systemctl")
+            .args(["--user", "show", "-p", "MainPID", "--value", UNIT])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        if main_pid != my_pid {
+            let _ = Command::new("systemctl")
+                .args(["--user", "stop", UNIT])
+                .status();
+        }
+
+        let mut targets = Vec::new();
+        if let Ok(entries) = fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let Some(pid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                if pid == my_pid {
+                    continue;
+                }
+                let Ok(raw) = fs::read(entry.path().join("cmdline")) else {
+                    continue;
+                };
+                let args: Vec<&str> = raw
+                    .split(|&b| b == 0)
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| std::str::from_utf8(s).ok())
+                    .collect();
+                let Some(arg0) = args.first() else {
+                    continue;
+                };
+                let exe_name = Path::new(arg0)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                let is_service = (exe_name == "flow-traffic-manager"
+                    && args.iter().skip(1).any(|a| *a == "--service"))
+                    || exe_name == "flow-backend";
+                if is_service {
+                    targets.push(pid);
+                }
+            }
+        }
+        if !targets.is_empty() {
+            extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            for &pid in &targets {
+                unsafe {
+                    kill(pid as i32, 15);
+                }
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if !targets.iter().any(|&pid| parent_alive(pid)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            for &pid in &targets {
+                if parent_alive(pid) {
+                    unsafe {
+                        kill(pid as i32, 9);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let uid = unsafe {
+            extern "C" {
+                fn getuid() -> u32;
+            }
+            getuid()
+        };
+        let pids: Vec<u32> = Command::new("pgrep")
+            .args(["-f", "flow-traffic-manager.*--service"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|text| {
+                text.lines()
+                    .filter_map(|line| line.trim().parse::<u32>().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let self_is_service = pids.contains(&my_pid);
+        if !self_is_service {
+            let target = format!("gui/{uid}/{LABEL}");
+            let _ = Command::new("launchctl").args(["bootout", &target]).status();
+        }
+        let others: Vec<u32> = pids.into_iter().filter(|&pid| pid != my_pid).collect();
+        if !others.is_empty() {
+            extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            for &pid in &others {
+                unsafe {
+                    kill(pid as i32, 15);
+                }
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if !others.iter().any(|&pid| parent_alive(pid)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            for &pid in &others {
+                if parent_alive(pid) {
+                    unsafe {
+                        kill(pid as i32, 9);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name='flow-traffic-manager.exe' OR Name='flow-backend.exe'\" | \
+             Where-Object {{ $_.ProcessId -ne {my_pid} -and ($_.Name -eq 'flow-backend.exe' -or $_.CommandLine -like '*--service*') }} | \
+             ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        );
+        let _ = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &script,
+            ])
+            .creation_flags(0x08000000)
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+/// Prevent the platform service manager from immediately respawning the current
+/// headless `--service` process when it exits for an update installation.
+pub fn stop_self_service_manager() {
+    #[cfg(target_os = "macos")]
+    {
+        let uid = unsafe {
+            extern "C" {
+                fn getuid() -> u32;
+            }
+            getuid()
+        };
+        let target = format!("gui/{uid}/{LABEL}");
+        let _ = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("sleep 0.3; /bin/launchctl bootout '{target}' >/dev/null 2>&1 || true"),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
 pub fn service_command(data: &Path) -> Result<Vec<String>, String> {
     let exe = env::current_exe().map_err(|e| format!("无法获取当前程序路径：{e}"))?;
     let resolved_data = fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf());

@@ -5,19 +5,32 @@
     <FeatureGroup Id="FlowInstallerActions" />
     <!-- Stop the user-level processes before validation and removal of an older MSI. -->
     <CustomAction Id="SetStopFlowCommand" Property="WixQuietExecCmdLine"
-                  Value="&quot;[SystemFolder]taskkill.exe&quot; /F /IM flow-traffic-manager.exe" />
+                  Value="&quot;[SystemFolder]taskkill.exe&quot; /F /T /IM flow-traffic-manager.exe" />
     <CustomAction Id="StopFlowBeforeValidation" BinaryKey="WixCA"
                   DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
     <CustomAction Id="SetStopLegacyFlowCommand" Property="WixQuietExecCmdLine"
-                  Value="&quot;[SystemFolder]taskkill.exe&quot; /F /IM flow-backend.exe" />
+                  Value="&quot;[SystemFolder]taskkill.exe&quot; /F /T /IM flow-backend.exe" />
     <CustomAction Id="StopLegacyFlowBeforeValidation" BinaryKey="WixCA"
                   DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <!-- Elevated fallback before file operations in case a background service was elevated or restarted. -->
+    <CustomAction Id="SetStopFlowDeferredCommand" Property="StopFlowDeferred"
+                  Value="&quot;[SystemFolder]taskkill.exe&quot; /F /T /IM flow-traffic-manager.exe" />
+    <CustomAction Id="StopFlowDeferred" BinaryKey="WixCA"
+                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="SetStopLegacyFlowDeferredCommand" Property="StopLegacyFlowDeferred"
+                  Value="&quot;[SystemFolder]taskkill.exe&quot; /F /T /IM flow-backend.exe" />
+    <CustomAction Id="StopLegacyFlowDeferred" BinaryKey="WixCA"
+                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="SetStopFlowCommand" Before="StopFlowBeforeValidation">VersionNT &gt; 400</Custom>
       <Custom Action="StopFlowBeforeValidation" Before="SetStopLegacyFlowCommand">VersionNT &gt; 400</Custom>
       <Custom Action="SetStopLegacyFlowCommand" Before="StopLegacyFlowBeforeValidation">VersionNT &gt; 400</Custom>
       <Custom Action="StopLegacyFlowBeforeValidation" Before="InstallValidate">VersionNT &gt; 400</Custom>
       <Custom Action="WixCloseApplications" Before="RemoveFiles">VersionNT &gt; 400</Custom>
+      <Custom Action="SetStopFlowDeferredCommand" Before="StopFlowDeferred">VersionNT &gt; 400</Custom>
+      <Custom Action="StopFlowDeferred" Before="SetStopLegacyFlowDeferredCommand">VersionNT &gt; 400</Custom>
+      <Custom Action="SetStopLegacyFlowDeferredCommand" Before="StopLegacyFlowDeferred">VersionNT &gt; 400</Custom>
+      <Custom Action="StopLegacyFlowDeferred" Before="RemoveFiles">VersionNT &gt; 400</Custom>
     </InstallExecuteSequence>
     <util:CloseApplication Id="CloseFlow"
                            Target="flow-traffic-manager.exe"

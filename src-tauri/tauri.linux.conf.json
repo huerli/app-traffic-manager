@@ -1,5 +1,11 @@
 {
   "bundle": {
-    "targets": ["deb"]
+    "targets": ["deb"],
+    "linux": {
+      "deb": {
+        "preInstallScript": "linux/stop-background-service.sh",
+        "preRemoveScript": "linux/stop-background-service.sh"
+      }
+    }
   }
 }
