@@ -1,7 +1,7 @@
 {
   "name": "flow-traffic-manager",
   "private": true,
-  "version": "3.0.14",
+  "version": "3.0.15",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
