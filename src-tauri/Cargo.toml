@@ -1,6 +1,6 @@
 [package]
 name = "flow-traffic-manager"
-version = "3.0.16"
+version = "3.0.17"
 description = "Cross-platform application traffic manager (pure Rust + Tauri v2)"
 authors = ["huerli"]
 edition = "2021"
