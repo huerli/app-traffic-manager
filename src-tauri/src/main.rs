@@ -39,14 +39,15 @@ struct EmbeddedState {
     watcher_lock: Mutex<Option<File>>,
 }
 
-fn log_error(data: &Path, msg: &str) {
+fn log_event(data: &Path, msg: &str) {
     let _ = fs::create_dir_all(data);
     if let Ok(mut log) = OpenOptions::new()
         .create(true)
         .append(true)
         .open(data.join("tauri.log"))
     {
-        let _ = writeln!(log, "{msg}");
+        let time = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false);
+        let _ = writeln!(log, "{time} {msg}");
     }
 }
 
@@ -120,7 +121,7 @@ fn start_in_process_backend(
                 match w.apply(&routes, false) {
                     Ok(()) => w.last_error = None,
                     Err(e) => {
-                        log_error(&data_log, &format!("Watcher apply failed: {e}"));
+                        log_event(&data_log, &format!("Watcher apply failed: {e}"));
                         w.last_error = Some(e);
                     }
                 }
@@ -324,7 +325,7 @@ fn main() {
             _ => Ok(()),
         };
         if let Err(err) = res {
-            log_error(&data, &err);
+            log_event(&data, &err);
             eprintln!("{err}");
             std::process::exit(1);
         }
@@ -332,7 +333,7 @@ fn main() {
     }
 
     if let Err(error) = run_desktop(&data) {
-        log_error(&data, &error.to_string());
+        log_event(&data, &error.to_string());
     }
 }
 
@@ -471,7 +472,7 @@ fn run_desktop(data: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         let _ = stop;
                     }
                     Err(error) => {
-                        log_error(&data_for_setup, &error);
+                        log_event(&data_for_setup, &error);
                         if let Some(window) = handle.get_webview_window("main") {
                             let message =
                                 serde_json::to_string(&format!("Flow 启动失败\n\n{error}")).unwrap();

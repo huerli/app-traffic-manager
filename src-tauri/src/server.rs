@@ -691,10 +691,13 @@ fn handle_request(
                     let old = w.policies.clone();
                     w.policies = validated.clone();
                     let routes = w.scan();
-                    if let Err(_) = w.apply(&routes, false).and_then(|_| w.save_policies()) {
+                    if let Err(error) = w.apply(&routes, false).and_then(|_| w.save_policies()) {
+                        crate::log_event(&w.data, &format!("Policy apply failed: {error}"));
                         w.policies = old;
                         let r2 = w.scan();
-                        let _ = w.apply(&r2, false);
+                        if let Err(error) = w.apply(&r2, false) {
+                            crate::log_event(&w.data, &format!("Policy rollback failed: {error}"));
+                        }
                         reply_json(
                             req,
                             503,

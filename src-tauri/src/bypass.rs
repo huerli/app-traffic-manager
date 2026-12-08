@@ -16,8 +16,10 @@ use std::{
     net::{IpAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const DOMAIN_ROUTE_APPLY_INTERVAL: Duration = Duration::from_secs(60);
 
 pub const BEGIN_MARK: &str = "// BEGIN RUSTDESK_AUTO_BYPASS";
 pub const END_MARK: &str = "// END RUSTDESK_AUTO_BYPASS";
@@ -597,6 +599,7 @@ pub struct Watcher {
     pub server_cache: Vec<String>,
     server_at: f64,
     domain_routes: DomainRoutes,
+    last_domain_route_apply: Option<Instant>,
 }
 
 impl Watcher {
@@ -637,6 +640,7 @@ impl Watcher {
             server_cache: Vec::new(),
             server_at: 0.0,
             domain_routes: DomainRoutes::default(),
+            last_domain_route_apply: None,
         })
     }
 
@@ -787,9 +791,21 @@ impl Watcher {
             self.state.domain_routes.as_ref(),
             wait_for_dns,
         );
-        let domain_routes = if dns_ready {
+        let applied_domain_routes = self.state.domain_routes.as_ref();
+        // A short-TTL DNS pool can return a new IP every round. Keep the first
+        // exclusions live while collecting later answers for the next update.
+        let cooldown = !wait_for_dns
+            && self.last_domain_route_apply.is_some_and(|last| {
+                last.elapsed() < DOMAIN_ROUTE_APPLY_INTERVAL
+            })
+            && applied_domain_routes.is_some_and(|applied| {
+                applied.iter().any(|(name, routes)| {
+                    automatic_domains.contains(name) && !routes.is_empty()
+                })
+            });
+        let domain_routes = if dns_ready && !cooldown {
             self.domain_routes.resolved(&automatic_domains, &config)
-        } else if let Some(applied) = &self.state.domain_routes {
+        } else if let Some(applied) = applied_domain_routes {
             applied.iter()
                 .filter(|(name, _)| automatic_domains.contains(*name))
                 .map(|(name, routes)| (name.clone(), routes.clone()))
@@ -941,7 +957,9 @@ impl Watcher {
             merged
         };
 
-        let changed = filters_changed || new_routes != original_routes || new_rules != original_rules;
+        let tun_routes_changed = new_routes != original_routes;
+        let domain_routes_changed = applied_domain_routes != Some(&domain_routes);
+        let changed = filters_changed || tun_routes_changed || new_rules != original_rules;
         if !changed && new_script == old_script {
             let previous = self.state.domain_routes.replace(domain_routes);
             if let Err(err) = self.save_state() {
@@ -1032,6 +1050,19 @@ impl Watcher {
                 let _ = self.save_state();
                 return Err(err);
             }
+        }
+        if tun_routes_changed {
+            if domain_routes_changed {
+                self.last_domain_route_apply = Some(Instant::now());
+            }
+            crate::log_event(
+                &self.data,
+                &format!(
+                    "Applied TUN exclusions: {} -> {} addresses (automatic domain routes changed: {domain_routes_changed})",
+                    original_routes.len(),
+                    new_routes.len(),
+                ),
+            );
         }
         Ok(())
     }
