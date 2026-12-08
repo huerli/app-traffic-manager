@@ -456,7 +456,9 @@ function renderDomains(){
  tr.querySelector('button').onclick=async()=>{const policies=structuredClone(state.policies);policies.domains=policies.domains.filter(r=>!same(r,rule));await persist(policies,null)};container.append(tr)}
  if(!container.children.length)container.innerHTML='<tr><td colspan="4" class="empty">尚未设置域名或 IP 规则。</td></tr>';
  $('domainDnsNote').hidden=!state.fake_ip_whitelist||!(state.policies.domains||[]).some(rule=>rule.real_ip||rule.auto_bypass);
- $('tunRoutes').textContent=(state.routes||[]).join('、')||'暂无';
+ $('tunRoutes').textContent=state.tun_update_pending
+   ? '有变更等待 Clash Verge 下次加载配置'
+   : (state.routes||[]).join('、')||'暂无';
 }
 $('domainType').onchange=$('domainTarget').onchange=syncDomainBypassOption;
 $('domainForm').onsubmit=async e=>{e.preventDefault();let value=$('domainValue').value.trim();const type=$('domainType').value;if(type.startsWith('DOMAIN')){try{if(value.includes('://'))value=new URL(value).hostname;else value=new URL('https://'+value).hostname}catch{toast('请输入有效的域名或网址。',true);return}}const rule={type,value:type.startsWith('DOMAIN')?value.toLowerCase():value,target:$('domainTarget').value};const policies=structuredClone(state.policies);const previous=(policies.domains||[]).find(r=>same(r,rule));if(rule.target==='DIRECT'&&type.startsWith('DOMAIN')){rule.real_ip=!!previous?.real_ip;rule.auto_bypass=$('domainAutoBypass').checked||!!previous?.auto_bypass}policies.domains=[rule,...(policies.domains||[]).filter(r=>!same(r,rule))];if(await persist(policies,null)){$('domainValue').value='';$('domainAutoBypass').checked=false}};

@@ -276,6 +276,7 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
         "peers": peers,
         "servers": w.server_cache,
         "routes": w.state.managed_routes,
+        "tun_update_pending": w.state.tun_update_pending,
         "domain_routes": w.state.domain_routes.as_ref().unwrap_or(&Default::default()),
         "fake_ip_whitelist": config.get("dns").and_then(|v| v.as_mapping())
             .is_some_and(|dns| yaml_str(dns, "enhanced-mode") == Some("fake-ip")
@@ -709,7 +710,11 @@ fn handle_request(
 
                     let mut closed = 0u64;
                     let mut close_warning: Option<String> = None;
-                    if let Some(disc) = data.get("disconnect").and_then(Value::as_object) {
+                    if w.state.tun_update_pending {
+                        close_warning = Some(
+                            "变更已保存，等待 Clash Verge 下次加载配置后生效。".into(),
+                        );
+                    } else if let Some(disc) = data.get("disconnect").and_then(Value::as_object) {
                         let dtype = disc.get("type").and_then(Value::as_str).unwrap_or("");
                         let dval = disc.get("value").and_then(Value::as_str).unwrap_or("");
                         if (dtype == "PROCESS-NAME" || dtype == "PROCESS-PATH") && !dval.is_empty() {

@@ -79,6 +79,8 @@ pub struct WatcherState {
     pub managed_fake_ip_filters: Vec<String>,
     #[serde(default)]
     pub domain_routes: Option<BTreeMap<String, Vec<String>>>,
+    #[serde(default)]
+    pub tun_update_pending: bool,
 }
 
 pub fn now_unix() -> f64 {
@@ -873,6 +875,13 @@ impl Watcher {
             )
         };
 
+        let original_filters = config.get("dns")
+            .and_then(|dns| dns.get("fake-ip-filter"))
+            .and_then(serde_yaml::Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
         let (filters_changed, managed_filters) =
             update_fake_ip_filters(&mut config, &real_ip_domains, &self.state.managed_fake_ip_filters);
         let mut valid_targets: HashSet<String> = BUILTIN_TARGETS.iter().map(|s| (*s).to_string()).collect();
@@ -960,14 +969,34 @@ impl Watcher {
         let tun_routes_changed = new_routes != original_routes;
         let domain_routes_changed = applied_domain_routes != Some(&domain_routes);
         let changed = filters_changed || tun_routes_changed || new_rules != original_rules;
-        if !changed && new_script == old_script {
-            let previous = self.state.domain_routes.replace(domain_routes);
+        if !changed && new_script == old_script && !self.state.tun_update_pending {
+            let previous = self.state.clone();
+            self.state.domain_routes = Some(domain_routes);
+            self.state.tun_update_pending = false;
             if let Err(err) = self.save_state() {
-                self.state.domain_routes = previous;
+                self.state = previous;
                 return Err(err);
             }
             return Ok(());
         }
+
+        // Changing the exclusion list recreates Mihomo's TUN listener, even
+        // through PATCH. Let Verge pick up the generated script on its next load.
+        let defer_tun_update = if tun_routes_changed {
+            let live = clash_api(
+                &config,
+                &self.clash,
+                "GET",
+                "/configs",
+                None,
+                self.settings.controller.as_deref(),
+            )?;
+            live.as_ref().and_then(|v| v["tun"]["enable"].as_bool()) != Some(false)
+                || config.get("tun").and_then(|tun| tun.get("enable"))
+                    .and_then(serde_yaml::Value::as_bool) == Some(true)
+        } else {
+            false
+        };
 
         if !self.data.join("Script.js.original").exists() {
             atomic_write(&self.data.join("Script.js.original"), old_script)?;
@@ -999,15 +1028,16 @@ impl Watcher {
         );
         let payload = serde_yaml::to_string(&config).map_err(|e| e.to_string())?;
 
-        // Verify Clash API accessibility before mutating files.
-        clash_api(
-            &config,
-            &self.clash,
-            "GET",
-            "/version",
-            None,
-            self.settings.controller.as_deref(),
-        )?;
+        if changed && !tun_routes_changed {
+            clash_api(
+                &config,
+                &self.clash,
+                "GET",
+                "/version",
+                None,
+                self.settings.controller.as_deref(),
+            )?;
+        }
 
         let old_state = self.state.clone();
         let baseline_route_set: HashSet<&str> = baseline_routes.iter().map(String::as_str).collect();
@@ -1028,13 +1058,38 @@ impl Watcher {
                 .cloned()
                 .collect()
         };
-        if let Err(err) = self.save_state().and_then(|_| atomic_write(&script_path, &new_script)) {
+        self.state.tun_update_pending = defer_tun_update;
+        if defer_tun_update {
+            // Both the current configuration and the new script can still
+            // contribute entries until Verge regenerates its configuration.
+            retain_owned_entries(
+                &mut self.state.managed_routes,
+                &old_state.managed_routes,
+                &original_routes,
+            );
+            retain_owned_entries(
+                &mut self.state.managed_rules,
+                &old_state.managed_rules,
+                &original_rules,
+            );
+            retain_owned_entries(
+                &mut self.state.managed_fake_ip_filters,
+                &old_state.managed_fake_ip_filters,
+                &original_filters,
+            );
+        }
+        if let Err(err) = self.save_state().and_then(|_| {
+            if new_script != old_script {
+                atomic_write(&script_path, &new_script)?;
+            }
+            Ok(())
+        }) {
             self.state = old_state;
             let _ = self.save_state();
             return Err(err);
         }
 
-        if changed {
+        if changed && !defer_tun_update {
             if let Err(err) = clash_api(
                 &config,
                 &self.clash,
@@ -1051,10 +1106,14 @@ impl Watcher {
                 return Err(err);
             }
         }
-        if tun_routes_changed {
-            if domain_routes_changed {
-                self.last_domain_route_apply = Some(Instant::now());
+        if tun_routes_changed && domain_routes_changed {
+            self.last_domain_route_apply = Some(Instant::now());
+        }
+        if defer_tun_update {
+            if !old_state.tun_update_pending || new_script != old_script {
+                crate::log_event(&self.data, "Saved TUN exclusions for the next Verge configuration load");
             }
+        } else if tun_routes_changed {
             crate::log_event(
                 &self.data,
                 &format!(
@@ -1065,6 +1124,14 @@ impl Watcher {
             );
         }
         Ok(())
+    }
+}
+
+fn retain_owned_entries(entries: &mut Vec<String>, previous: &[String], current: &[String]) {
+    for entry in current {
+        if previous.contains(entry) && !entries.contains(entry) {
+            entries.push(entry.clone());
+        }
     }
 }
 
