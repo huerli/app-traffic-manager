@@ -75,6 +75,8 @@ pub struct WatcherState {
     pub managed_rules: Vec<String>,
     #[serde(default)]
     pub managed_fake_ip_filters: Vec<String>,
+    #[serde(default)]
+    pub domain_routes: Option<BTreeMap<String, Vec<String>>>,
 }
 
 pub fn now_unix() -> f64 {
@@ -595,7 +597,6 @@ pub struct Watcher {
     pub server_cache: Vec<String>,
     server_at: f64,
     domain_routes: DomainRoutes,
-    pub applied_domain_routes: BTreeMap<String, Vec<String>>,
 }
 
 impl Watcher {
@@ -636,7 +637,6 @@ impl Watcher {
             server_cache: Vec::new(),
             server_at: 0.0,
             domain_routes: DomainRoutes::default(),
-            applied_domain_routes: BTreeMap::new(),
         })
     }
 
@@ -779,14 +779,26 @@ impl Watcher {
             })
             .map(|rule| rule.value.clone())
             .collect();
-        self.domain_routes.refresh(
+        let dns_ready = self.domain_routes.refresh(
             &automatic_domains,
             &config,
             &self.clash,
             self.settings.controller.as_deref(),
+            self.state.domain_routes.as_ref(),
             wait_for_dns,
         );
-        let domain_routes = self.domain_routes.resolved(&automatic_domains, &config);
+        let domain_routes = if dns_ready {
+            self.domain_routes.resolved(&automatic_domains, &config)
+        } else if let Some(applied) = &self.state.domain_routes {
+            applied.iter()
+                .filter(|(name, _)| automatic_domains.contains(*name))
+                .map(|(name, routes)| (name.clone(), routes.clone()))
+                .collect()
+        } else {
+            // Older state files only track the combined exclusions. Leave them
+            // in place until the first DNS round can attribute routes by domain.
+            return self.save_state();
+        };
 
         let mut desired_rules = Vec::new();
         let mut seen_rule = HashSet::new();
@@ -931,8 +943,11 @@ impl Watcher {
 
         let changed = filters_changed || new_routes != original_routes || new_rules != original_rules;
         if !changed && new_script == old_script {
-            self.save_state()?;
-            self.applied_domain_routes = domain_routes;
+            let previous = self.state.domain_routes.replace(domain_routes);
+            if let Err(err) = self.save_state() {
+                self.state.domain_routes = previous;
+                return Err(err);
+            }
             return Ok(());
         }
 
@@ -985,6 +1000,7 @@ impl Watcher {
             .cloned()
             .collect();
         self.state.managed_fake_ip_filters = managed_filters;
+        self.state.domain_routes = Some(domain_routes);
         self.state.managed_rules = if uninstall {
             Vec::new()
         } else {
@@ -1017,7 +1033,6 @@ impl Watcher {
                 return Err(err);
             }
         }
-        self.applied_domain_routes = domain_routes;
         Ok(())
     }
 }

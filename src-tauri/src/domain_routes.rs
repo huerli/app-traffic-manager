@@ -49,7 +49,9 @@ impl CachedAnswer {
 #[derive(Default)]
 pub struct DomainRoutes {
     cache: BTreeMap<Query, CachedAnswer>,
+    queued: BTreeSet<Query>,
     pending: BTreeMap<Query, JoinHandle<Answer>>,
+    answers: BTreeMap<Query, Answer>,
 }
 
 impl DomainRoutes {
@@ -59,10 +61,33 @@ impl DomainRoutes {
         config: &Mapping,
         clash: &Path,
         controller: Option<&str>,
+        previous_routes: Option<&BTreeMap<String, Vec<String>>>,
         wait: bool,
-    ) {
+    ) -> bool {
         self.cache.retain(|(name, _), _| domains.contains(name));
-        let mut queried = BTreeSet::new();
+        self.queued.retain(|(name, _)| domains.contains(name));
+        self.answers.retain(|(name, _), _| domains.contains(name));
+        if domains.is_empty() {
+            return true;
+        }
+
+        // Fix the set of due queries for this round. Retries and later expiries
+        // belong to a new round, even if this round spans several watcher ticks.
+        let round_in_progress = !self.queued.is_empty() || !self.pending.is_empty();
+        let now = Instant::now();
+        self.queued.extend(
+            domains
+                .iter()
+                .flat_map(|name| [RecordType::A, RecordType::Aaaa].map(|kind| (name.clone(), kind)))
+                .filter(|key| {
+                    !self.pending.contains_key(key)
+                        && !self.answers.contains_key(key)
+                        && self.cache.get(key).is_none_or(|cached| {
+                            !round_in_progress && cached.refresh_at <= now
+                        })
+                }),
+        );
+
         loop {
             let finished: Vec<_> = self
                 .pending
@@ -71,40 +96,21 @@ impl DomainRoutes {
                 .map(|(key, _)| key.clone())
                 .collect();
             for key in finished {
-                let result = self.pending.remove(&key).unwrap().join();
+                let result = self
+                    .pending
+                    .remove(&key)
+                    .unwrap()
+                    .join()
+                    .unwrap_or_else(|_| Err("DNS 查询线程异常退出".into()));
                 if domains.contains(&key.0) {
-                    let now = Instant::now();
-                    let entry = self.cache.entry(key.clone()).or_insert(CachedAnswer {
-                        ips: BTreeMap::new(),
-                        refresh_at: now,
-                    });
-                    entry.record(
-                        now,
-                        result.unwrap_or_else(|_| Err("DNS 查询线程异常退出".into())),
-                    );
+                    self.answers.insert(key, result);
                 }
-                queried.insert(key);
             }
 
-            let now = Instant::now();
-            let capacity = 4usize.saturating_sub(self.pending.len());
-            let mut due: Vec<_> = domains
-                .iter()
-                .flat_map(|name| [RecordType::A, RecordType::Aaaa].map(|kind| (name.clone(), kind)))
-                .filter(|key| {
-                    !self.pending.contains_key(key)
-                        && !queried.contains(key)
-                        && self
-                            .cache
-                            .get(key)
-                            .is_none_or(|cached| cached.refresh_at <= now)
-                })
-                .collect();
-            due.sort_by_key(|key| self.cache.get(key).map(|cached| cached.refresh_at));
-            if due.is_empty() || capacity == 0 {
-                break;
-            }
-            for key in due.into_iter().take(capacity) {
+            while self.pending.len() < 4 {
+                let Some(key) = self.queued.pop_first() else {
+                    break;
+                };
                 let (name, record) = key.clone();
                 let config = config.clone();
                 let clash = clash.to_path_buf();
@@ -116,10 +122,36 @@ impl DomainRoutes {
                     }),
                 );
             }
-            if !wait {
+            if !wait || self.pending.is_empty() {
                 break;
             }
         }
+        if !self.pending.is_empty() || !self.queued.is_empty() {
+            return false;
+        }
+        // A common timestamp keeps equal TTLs aligned across query batches.
+        let now = Instant::now();
+        for (key, result) in std::mem::take(&mut self.answers) {
+            let entry = self.cache.entry(key.clone()).or_insert_with(|| {
+                let ips = if result.is_err() {
+                    // A failed first lookup after a restart can reuse the
+                    // last applied addresses for the normal grace period.
+                    previous_routes
+                        .and_then(|routes| routes.get(&key.0))
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|route| route.split_once('/')?.0.parse::<IpAddr>().ok())
+                        .filter(|ip| ip.is_ipv4() == (key.1 == RecordType::A))
+                        .map(|ip| (ip, now + ROUTE_EXPIRY_GRACE))
+                        .collect()
+                } else {
+                    BTreeMap::new()
+                };
+                CachedAnswer { ips, refresh_at: now }
+            });
+            entry.record(now, result);
+        }
+        true
     }
 
     pub fn resolved(
