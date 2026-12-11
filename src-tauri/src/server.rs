@@ -277,6 +277,7 @@ pub fn build_snapshot(w: &Watcher) -> Result<Value, String> {
         "servers": w.server_cache,
         "routes": w.state.managed_routes,
         "tun_update_pending": w.state.tun_update_pending,
+        "tun_verge_restart_required": w.state.tun_verge_restart_required,
         "domain_routes": w.state.domain_routes.as_ref().unwrap_or(&Default::default()),
         "fake_ip_whitelist": config.get("dns").and_then(|v| v.as_mapping())
             .is_some_and(|dns| yaml_str(dns, "enhanced-mode") == Some("fake-ip")
@@ -710,7 +711,11 @@ fn handle_request(
 
                     let mut closed = 0u64;
                     let mut close_warning: Option<String> = None;
-                    if w.state.tun_update_pending {
+                    if w.state.tun_verge_restart_required {
+                        close_warning = Some(
+                            "已清理 Clash Verge 冲突的 TUN 排除配置，请重启 Clash Verge 一次后生效。".into(),
+                        );
+                    } else if w.state.tun_update_pending {
                         close_warning = Some(
                             "变更已保存，等待 Clash Verge 下次加载配置后生效。".into(),
                         );

@@ -74,6 +74,8 @@ pub struct WatcherState {
     #[serde(default)]
     pub managed_routes: Vec<String>,
     #[serde(default)]
+    pub managed_config_routes: Vec<String>,
+    #[serde(default)]
     pub managed_rules: Vec<String>,
     #[serde(default)]
     pub managed_fake_ip_filters: Vec<String>,
@@ -81,6 +83,8 @@ pub struct WatcherState {
     pub domain_routes: Option<BTreeMap<String, Vec<String>>>,
     #[serde(default)]
     pub tun_update_pending: bool,
+    #[serde(default)]
+    pub tun_verge_restart_required: bool,
 }
 
 pub fn now_unix() -> f64 {
@@ -966,13 +970,32 @@ impl Watcher {
             merged
         };
 
+        let base_config_sync = plan_base_config_sync(
+            &self.clash,
+            &desired_routes,
+            &self.state.managed_config_routes,
+            uninstall,
+        )?;
+        let base_config_changed = base_config_sync.as_ref().is_some_and(|sync| sync.changed);
+        let next_managed_config_routes = base_config_sync
+            .as_ref()
+            .map(|sync| sync.managed_routes.clone())
+            .unwrap_or_default();
+
         let tun_routes_changed = new_routes != original_routes;
         let domain_routes_changed = applied_domain_routes != Some(&domain_routes);
         let changed = filters_changed || tun_routes_changed || new_rules != original_rules;
-        if !changed && new_script == old_script && !self.state.tun_update_pending {
+        if !changed
+            && !base_config_changed
+            && new_script == old_script
+            && !self.state.tun_update_pending
+            && !self.state.tun_verge_restart_required
+        {
             let previous = self.state.clone();
             self.state.domain_routes = Some(domain_routes);
+            self.state.managed_config_routes = next_managed_config_routes;
             self.state.tun_update_pending = false;
+            self.state.tun_verge_restart_required = false;
             if let Err(err) = self.save_state() {
                 self.state = previous;
                 return Err(err);
@@ -1042,11 +1065,26 @@ impl Watcher {
         let old_state = self.state.clone();
         let baseline_route_set: HashSet<&str> = baseline_routes.iter().map(String::as_str).collect();
         let baseline_rule_set: HashSet<&str> = baseline_rules.iter().map(String::as_str).collect();
+        // Clash Verge Rev enforces any `tun.route-exclude-address` key saved in
+        // config.yaml (even `[]`) over Script.js using its in-memory copy until
+        // Verge restarts.
+        let verge_dropped_exclusions = !old_state.tun_update_pending
+            && !old_state.managed_routes.is_empty()
+            && old_state
+                .managed_routes
+                .iter()
+                .any(|r| desired_route_set.contains(r.as_str()) && !original_routes.contains(r));
+        let verge_restart_required = defer_tun_update
+            && (base_config_changed
+                || old_state.tun_verge_restart_required
+                || verge_dropped_exclusions);
+
         self.state.managed_routes = desired_routes
             .iter()
             .filter(|r| !baseline_route_set.contains(r.as_str()))
             .cloned()
             .collect();
+        self.state.managed_config_routes = next_managed_config_routes;
         self.state.managed_fake_ip_filters = managed_filters;
         self.state.domain_routes = Some(domain_routes);
         self.state.managed_rules = if uninstall {
@@ -1059,6 +1097,7 @@ impl Watcher {
                 .collect()
         };
         self.state.tun_update_pending = defer_tun_update;
+        self.state.tun_verge_restart_required = verge_restart_required;
         if defer_tun_update {
             // Both the current configuration and the new script can still
             // contribute entries until Verge regenerates its configuration.
@@ -1082,8 +1121,17 @@ impl Watcher {
             if new_script != old_script {
                 atomic_write(&script_path, &new_script)?;
             }
+            if let Some(sync) = base_config_sync.as_ref().filter(|s| s.changed) {
+                atomic_write(&sync.path, &sync.updated_raw)?;
+            }
             Ok(())
         }) {
+            if new_script != old_script {
+                let _ = atomic_write(&script_path, old_script);
+            }
+            if let Some(sync) = base_config_sync.as_ref().filter(|s| s.changed) {
+                let _ = atomic_write(&sync.path, &sync.original_raw);
+            }
             self.state = old_state;
             let _ = self.save_state();
             return Err(err);
@@ -1100,7 +1148,12 @@ impl Watcher {
             )
             .and_then(|_| atomic_write(&config_path, &payload))
             {
-                let _ = atomic_write(&script_path, old_script);
+                if new_script != old_script {
+                    let _ = atomic_write(&script_path, old_script);
+                }
+                if let Some(sync) = base_config_sync.as_ref().filter(|s| s.changed) {
+                    let _ = atomic_write(&sync.path, &sync.original_raw);
+                }
                 self.state = old_state;
                 let _ = self.save_state();
                 return Err(err);
@@ -1109,9 +1162,33 @@ impl Watcher {
         if tun_routes_changed && domain_routes_changed {
             self.last_domain_route_apply = Some(Instant::now());
         }
+        if let Some(sync) = base_config_sync.as_ref().filter(|s| s.changed) {
+            let msg = match sync.action {
+                BaseConfigAction::RemovedEmpty => {
+                    "Removed empty tun.route-exclude-address from Clash Verge config.yaml"
+                }
+                BaseConfigAction::Synced => {
+                    "Synced tun.route-exclude-address in Clash Verge config.yaml"
+                }
+                BaseConfigAction::Restored => {
+                    "Restored tun.route-exclude-address in Clash Verge config.yaml"
+                }
+            };
+            crate::log_event(&self.data, msg);
+        }
         if defer_tun_update {
-            if !old_state.tun_update_pending || new_script != old_script {
-                crate::log_event(&self.data, "Saved TUN exclusions for the next Verge configuration load");
+            if verge_restart_required
+                && (!old_state.tun_verge_restart_required || base_config_changed)
+            {
+                crate::log_event(
+                    &self.data,
+                    "Clash Verge overrode Script.js TUN exclusions; restart Clash Verge once to apply saved exclusions",
+                );
+            } else if !old_state.tun_update_pending || new_script != old_script {
+                crate::log_event(
+                    &self.data,
+                    "Saved TUN exclusions for the next Verge configuration load",
+                );
             }
         } else if tun_routes_changed {
             crate::log_event(
@@ -1125,6 +1202,179 @@ impl Watcher {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BaseConfigAction {
+    RemovedEmpty,
+    Synced,
+    Restored,
+}
+
+struct BaseConfigSync {
+    path: PathBuf,
+    original_raw: String,
+    updated_raw: String,
+    managed_routes: Vec<String>,
+    changed: bool,
+    action: BaseConfigAction,
+}
+
+/// Keeps Clash Verge's `config.yaml` compatible with Script.js TUN exclusions.
+///
+/// Clash Verge Rev treats any `tun.route-exclude-address` key present in
+/// `config.yaml` (including an empty `[]` written by its TUN dialog) as an
+/// authoritative GUI field and discards the value computed by `Script.js`.
+/// When no user-defined entries exist in `config.yaml`, remove the key so
+/// `Script.js` remains authoritative across reloads; when the user configured
+/// custom entries in `config.yaml`, preserve them and sync Flow's exclusions
+/// alongside them.
+fn plan_base_config_sync(
+    clash: &Path,
+    desired_routes: &[String],
+    previous_managed: &[String],
+    uninstall: bool,
+) -> Result<Option<BaseConfigSync>, String> {
+    let path = clash.join("config.yaml");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let original_raw =
+        fs::read_to_string(&path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+    let mut map = read_yaml(&path)?;
+    let tun_key = serde_yaml::Value::String("tun".into());
+    let route_key = serde_yaml::Value::String("route-exclude-address".into());
+    let Some(tun_map) = map.get_mut(&tun_key).and_then(serde_yaml::Value::as_mapping_mut) else {
+        return Ok(None);
+    };
+    let Some(existing_value) = tun_map.get(&route_key) else {
+        return Ok(None);
+    };
+
+    let (was_null, original_entries) = match existing_value {
+        serde_yaml::Value::Null => (true, Vec::new()),
+        serde_yaml::Value::Sequence(seq) => {
+            let mut items = Vec::with_capacity(seq.len());
+            for item in seq {
+                let Some(text) = item.as_str() else {
+                    return Ok(None);
+                };
+                items.push(text.to_string());
+            }
+            (false, items)
+        }
+        _ => return Ok(None),
+    };
+
+    let previous_set: HashSet<&str> = previous_managed.iter().map(String::as_str).collect();
+    let baseline: Vec<String> = original_entries
+        .iter()
+        .filter(|r| !previous_set.contains(r.as_str()))
+        .cloned()
+        .collect();
+
+    if uninstall {
+        if previous_managed.is_empty() {
+            return Ok(None);
+        }
+        let changed = if baseline.is_empty() {
+            tun_map.remove(&route_key);
+            true
+        } else {
+            let changed = was_null || baseline != original_entries;
+            if changed {
+                tun_map.insert(
+                    route_key,
+                    serde_yaml::Value::Sequence(
+                        baseline
+                            .iter()
+                            .map(|s| serde_yaml::Value::String(s.clone()))
+                            .collect(),
+                    ),
+                );
+            }
+            changed
+        };
+        let updated_raw = if changed {
+            format!(
+                "# Generated by Clash Verge\n\n{}",
+                serde_yaml::to_string(&map).map_err(|e| e.to_string())?
+            )
+        } else {
+            original_raw.clone()
+        };
+        return Ok(Some(BaseConfigSync {
+            path,
+            original_raw,
+            updated_raw,
+            managed_routes: Vec::new(),
+            changed,
+            action: BaseConfigAction::Restored,
+        }));
+    }
+
+    if baseline.is_empty() {
+        if desired_routes.is_empty() && previous_managed.is_empty() {
+            return Ok(None);
+        }
+        tun_map.remove(&route_key);
+        let updated_raw = format!(
+            "# Generated by Clash Verge\n\n{}",
+            serde_yaml::to_string(&map).map_err(|e| e.to_string())?
+        );
+        return Ok(Some(BaseConfigSync {
+            path,
+            original_raw,
+            updated_raw,
+            managed_routes: Vec::new(),
+            changed: true,
+            action: BaseConfigAction::RemovedEmpty,
+        }));
+    }
+
+    let desired_set: HashSet<&str> = desired_routes.iter().map(String::as_str).collect();
+    let mut merged: Vec<String> = original_entries
+        .iter()
+        .filter(|r| !previous_set.contains(r.as_str()) || desired_set.contains(r.as_str()))
+        .cloned()
+        .collect();
+    for r in desired_routes {
+        if !merged.contains(r) {
+            merged.push(r.clone());
+        }
+    }
+    let baseline_set: HashSet<&str> = baseline.iter().map(String::as_str).collect();
+    let managed_routes: Vec<String> = desired_routes
+        .iter()
+        .filter(|r| !baseline_set.contains(r.as_str()))
+        .cloned()
+        .collect();
+    let changed = was_null || merged != original_entries;
+    let updated_raw = if changed {
+        tun_map.insert(
+            route_key,
+            serde_yaml::Value::Sequence(
+                merged
+                    .iter()
+                    .map(|s| serde_yaml::Value::String(s.clone()))
+                    .collect(),
+            ),
+        );
+        format!(
+            "# Generated by Clash Verge\n\n{}",
+            serde_yaml::to_string(&map).map_err(|e| e.to_string())?
+        )
+    } else {
+        original_raw.clone()
+    };
+    Ok(Some(BaseConfigSync {
+        path,
+        original_raw,
+        updated_raw,
+        managed_routes,
+        changed,
+        action: BaseConfigAction::Synced,
+    }))
 }
 
 fn retain_owned_entries(entries: &mut Vec<String>, previous: &[String], current: &[String]) {
