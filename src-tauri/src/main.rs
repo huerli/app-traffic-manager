@@ -338,6 +338,7 @@ fn main() {
 }
 
 fn run_desktop(data: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    toolbox_updater::configure_webkit_for_nvidia();
     fs::create_dir_all(data)?;
     let lock = OpenOptions::new()
         .read(true)

@@ -1,8 +1,28 @@
 # Flow 应用流量管理（Pure Rust + Tauri v2）
 
-基于 Clash Verge Rev / Mihomo，按应用、域名和 IP/CIDR 选择直连、代理组、具体代理节点或沿用订阅规则。采用 **100% 纯 Rust 进程内后端 + Tauri v2 + 原生 Web UI** 单二进制架构，支持 Windows、Linux、macOS，当前版本 **2.1.5**。
+## 快速开始
+
+在项目目录中运行对应脚本。需要 Rust、Cargo 和平台对应的 Tauri v2 编译依赖，Cargo 会获取缺少的构建依赖并用 `release-fast` 编译。
+
+Windows
+
+```powershell
+.\start.cmd
+```
+
+Linux / macOS
+
+```bash
+./start.sh
+```
+
+关闭窗口可收至托盘。要结束桌面端，在系统托盘菜单选择「退出 Flow」。脚本也接受[命令行运维参数](#cli-运维模式)。
+
+Linux 已加载 NVIDIA 驱动时，桌面端默认禁用 WebKitGTK 的 DMA-BUF。可用 `WEBKIT_DISABLE_DMABUF_RENDERER=0 ./start.sh` 恢复默认渲染行为。
 
 ## 核心能力
+
+Flow 基于 Clash Verge Rev / Mihomo，按应用、域名和 IP/CIDR 选择直连、代理组、具体代理节点或沿用订阅规则。采用 **Rust 进程内后端 + Tauri v2 + 原生 Web UI** 单二进制架构，支持 Windows、Linux、macOS。
 
 - **应用与连接分流**：按进程名称或完整路径指定直连、代理组或具体代理节点，实时查看连接数、流量柱状图与代理链。
 - **域名与 IP/CIDR 分流**：支持 `DOMAIN`、`DOMAIN-SUFFIX`、`IP-CIDR`、`IP-CIDR6`；IPv4 无掩码时末位 `.0` 自动补 `/24`，其他地址补 `/32`；直连 IP/CIDR 自动加入 TUN `route-exclude-address`。
@@ -12,17 +32,6 @@
 - **WebDAV 规则同步**：支持强 ETag 乐观并发、冲突检测、缺失代理组映射、下载前自动备份与定时自动上传。
 - **系统托盘与无管理员后台服务**：关闭窗口可最小化至托盘；开启后台常驻后通过单二进制 `--service` 模式自启并持续维护规则（Windows 登录启动项 / Linux systemd 用户服务 / macOS LaunchAgent）。
 - **在线检查更新**：接入公共 `shared/toolbox-updater`，顶部栏支持检查更新、SHA-256 校验下载与一键安装升级。
-
-## 快速启动（纯 Rust，无需 Python）
-
-- Windows：
-  ```cmd
-  .\start.cmd
-  ```
-- Linux / macOS：
-  ```bash
-  ./start.sh
-  ```
 
 ## 构建与发布
 
