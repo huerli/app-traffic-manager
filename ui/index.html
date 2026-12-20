@@ -530,7 +530,8 @@ $('syncTest').onclick=()=>syncAction('test');$('syncPreview').onclick=()=>openSy
 $('syncConfirm').onclick=async()=>{if(!syncPending)return;const {action,remote}=syncPending;const data=await syncAction(action,action==='download'?{remote_hash:remote.remote_hash,local_hash:remote.local_hash,group_mapping:syncGroupMapping()}:{force:true,remote_hash:remote.remote_hash,local_hash:remote.local_hash});if(data){$('syncDialog').close();await refresh()}};
 loadPreferences();loadSync();setInterval(()=>{if(!busy&&!document.hidden)loadSync()},10000);
 $('addBtn').onclick=()=>openEditor();$('closeEditor').onclick=$('cancelEditor').onclick=()=>$('editor').close();$('helpBtn').onclick=()=>$('help').showModal();$('closeHelp').onclick=()=>$('help').close();$('refreshBtn').onclick=()=>refresh(true);$('search').oninput=renderRows;document.querySelectorAll('[data-filter]').forEach(btn=>btn.onclick=()=>{filter=btn.dataset.filter;document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('active',b===btn));renderRows()});$('ruleForm').onsubmit=async e=>{e.preventDefault();const match={type:$('matchType').value,value:$('matchValue').value.trim()};if(!match.value)return;const ok=await saveMatch(match,$('target').value,$('disconnect').checked?match:null,editing||match);if(ok)$('editor').close()};$('deleteRule').onclick=async()=>{if(editing&&await saveMatch(editing,'AUTO',$('disconnect').checked?editing:null))$('editor').close()};$('rdToggle').onchange=async()=>{const enabled=$('rdToggle').checked;const policies=structuredClone(state.policies);policies.rustdesk_bypass=enabled;if(enabled){const conflicting=policies.apps.some(r=>r.target!=='DIRECT'&&/^rustdesk(?:\.exe)?$/i.test(r.value.split(/[\\/]/).pop()));if(conflicting){toast('请先移除 RustDesk 的代理规则，再启用 TUN 排除。',true);render();return}}await persist(policies,null)};refresh();setInterval(()=>{if(!$('editor').open&&!busy&&!document.hidden)refresh()},5000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
-const updaterDialog = window.ToolboxUpdaterDialog.create({
+window.ToolboxUpdaterDialog.create({
+  trigger: $('updateBtn'),
   appName: '应用流量管理 · Flow',
   check: () => request('/api/update/check'),
   download: async (version, onProgress) => {
@@ -550,6 +551,5 @@ const updaterDialog = window.ToolboxUpdaterDialog.create({
   install: ({ version, installerPath }) =>
     request('/api/update/install', { version, installer_path: installerPath }),
 });
-$('updateBtn').onclick = () => updaterDialog.open();
 </script>
 </body></html>
