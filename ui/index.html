@@ -68,6 +68,13 @@ dialog.tbu-dialog{--tbu-bg:var(--white);--tbu-surface:#f7f9fb;--tbu-surface-alt:
 .route-editor-fields{display:grid;gap:12px}
 .route-editor-fields textarea{width:100%;resize:vertical;font:13px/1.6 Consolas,monospace}
 @media(max-width:900px){.network-lanes{grid-template-columns:1fr}.network-lane+.network-lane{border-inline-start:0;border-top:1px solid var(--line)}}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:rgba(123,133,147,.32);border-radius:999px;border:3px solid transparent;background-clip:padding-box}
+:hover::-webkit-scrollbar-thumb{background:rgba(123,133,147,.52);border-width:2px}
+::-webkit-scrollbar-thumb:hover{background:var(--green);border-width:2px}
+::-webkit-scrollbar-thumb:active{background:#10776d;border-width:2px}
+@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:rgba(123,133,147,.45) transparent}}
 </style>
 </head>
 <body>
